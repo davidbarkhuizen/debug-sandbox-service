@@ -9,7 +9,7 @@ A service to build, run and debug native programs in a sandbox: over HTTP for an
 - **Meant for a machine of its own** in a private network
 - **At first** for Linux on x86-64, with assembler (GNU, NASM) and C
 
-Its first client will be [yoke](https://github.com/davidbarkhuizen/yoke), a text editor for the terminal.
+Its first client will be [yoke](https://github.com/davidbarkhuizen/yoke), an LLM-integrated work environment for the terminal.
 
 ## Licence
 

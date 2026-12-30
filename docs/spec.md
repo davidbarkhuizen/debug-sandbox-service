@@ -2,7 +2,7 @@
 
 A service to build, run and debug programs in a sandbox, over HTTP and as an MCP server. Below, it is called **the service**.
 
-Proposed on 30 December 2026, approved in general by the owner, and revised after an independent review on the same day. Not built. The needs behind it came from [yoke](https://github.com/davidbarkhuizen/yoke), a text editor, which will be its first client. It can be read without knowing yoke.
+Proposed on 30 December 2026, approved in general by the owner, and revised after an independent review on the same day. Not built. The needs behind it came from [yoke](https://github.com/davidbarkhuizen/yoke), an LLM-integrated work environment for the terminal, which will be its first client. It can be read without knowing yoke.
 
 **How a claim is known:** **[T]** was tried on one x86-64 machine with Ubuntu, on a system program. **[H]** was read in the help text of a program. **[A]** is assumed. All examples are made up to show the form.
 
