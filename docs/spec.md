@@ -57,7 +57,7 @@ A program with a language model in it, or a person's own tool, wants to build a 
 | SVC-11 | A missing external program is named, and the rest goes on working. The service installs nothing |
 | SVC-12 | The service writes neither sources, nor input or output of programs, to its log |
 | SVC-13 | All that the service can do is there over HTTP. The MCP adapter only translates, and can do nothing that a client of the HTTP interface cannot |
-| SVC-14 | The service can run on another machine than its clients. Then everything between them is encrypted, and each side can tell that the other is the right one |
+| SVC-14 | The service can run on another machine than its clients. Then everything between them is encrypted, and each side can tell that the other is the right one, by certificates of SSH |
 
 ## 4. Terms
 
@@ -353,7 +353,7 @@ They are settings of the service. A request can only ask for less.
 
 ```
  client's machine                      the service's machine
- yoke, agents ──── HTTPS, one port ───► service ──► sandbox: gdb, the program
+ yoke, agents ──── SSH, certificate ──► service ──► sandbox: gdb, the program
                                           ✗ no way out from here
 ```
 
@@ -364,7 +364,7 @@ This is the task of the one who sets it up. The documentation of the service des
 | Step | Why |
 |---|---|
 | An account of its own for the service, without `sudo`, keys or mounted folders | What a program finds if it gets out |
-| A firewall that lets in only the service's port, from the clients' addresses, and SSH for the owner | Fewer who can try |
+| A firewall that lets in only SSH, from the clients' addresses | Fewer who can try |
 | **A firewall that lets nothing out** but answers, for the service's account at least | A program that got out can neither send anything nor reach other machines of the network |
 | Later: a network segment of its own, a virtual machine for each workspace, a machine that is reset each night | More of the same. None of it changes the interface |
 
@@ -374,24 +374,73 @@ This is the task of the one who sets it up. The documentation of the service des
 
 | Rule | Against |
 |---|---|
-| It listens on `127.0.0.1`, unless a setting names another address. It never chooses "all addresses" by itself | Being open by mistake |
-| **On any other address it speaks only HTTPS.** Without a certificate, it does not start. Its first start makes one of its own | Listening, and changing what is sent |
-| The client is given the certificate once, and accepts only that one. It is made out to the fixed name `debug-sandbox-service`, which the client checks whatever the address is, so that the address may change. It is valid for 10 years, and not marked as one that can sign others | Another machine that pretends to be the service |
-| Every request needs `Authorization: Bearer SECRET`, of 256 random bits | Others in the network, other users and programs |
+| **It listens only on `127.0.0.1`,** port 7391 unless set otherwise. No setting opens it to the network | Being open by mistake, listening, and changing what is sent |
+| From another machine, the only way is **SSH, and the client logs in with an SSH certificate.** No password, and no key without a certificate | Others in the network |
+| The client knows the machine by a certificate too, that of its SSH server | Another machine that pretends to be the service |
+| Every request needs `Authorization: Bearer SECRET`, of 256 random bits | Other users and programs, on both machines |
 | Wrong secrets are logged at most once a minute, with their number. Nobody is locked out: all programs of a machine share `127.0.0.1`, so any of them, or a web page, could lock out the user. 256 random bits cannot be guessed | Filling the log |
 | A request with an `Origin` header is refused, and so is a `Host` that is not one of the service's own names, its address or `localhost`. There are no CORS headers | Web pages, also with a changed DNS name |
 | Secrets are compared in constant time, and never logged | Guessing |
 
 **On the same machine,** the service makes a new secret at each start, and writes it with its address to `$XDG_RUNTIME_DIR/debug-sandbox-service/service.json`, mode 0600. Clients find it there.
 
-**On another machine,** the secret stays the same until the user changes it. `debug-sandbox-service pair`, run as the service's account, makes a file with address, certificate and secret. The user copies it to the client, for example with `scp`, and keeps it readable only for themselves. `pair --new` makes the earlier one invalid.
+**From another machine,** see below. The client then has the same file in the same place, so it need not know where the service is.
 
 **The secret gives all that the service can do.** It does not separate its clients from each other, except that ids of workspaces cannot be guessed. It is not made for the open internet.
+
+### From another machine: SSH with certificates
+
+Decided by the owner: from the beginning, and in place of TLS in the service.
+
+**An SSH certificate** is a public key with a name, an end date and limits, signed by an authority. Here, the authority is a key of the owner's own. A server trusts the authority, and not a list of single keys. So a new client needs no change on the server, a lost one is revoked or runs out, and the client does not have to accept an unknown machine at the first connection.
+
+| | Made by | Lies |
+|---|---|---|
+| Two keys as authorities: for clients, and for machines | The owner, once | On neither the service's machine nor, if possible, in daily use: with a passphrase, or on a hardware key |
+| The client's key | The client. It never leaves it | On the client, in `ssh-agent` or with a passphrase |
+| The client's certificate | The authority for clients, for 52 weeks, and with no permission but forwarding | On the client. It is not secret |
+| The machine's certificate | The authority for machines | On the service's machine |
+
+```
+ssh-keygen -s user_ca -I laptop -n sandbox-client -V +52w -O clear -O permit-port-forwarding client.pub
+ssh-keygen -s host_ca -h -I sandbox-host -n NAME-OF-THE-MACHINE ssh_host_ed25519_key.pub
+```
+
+**An account only for this,** `sandbox-client`, without a shell or password. A certificate cannot say which port may be reached, so the SSH server does:
+
+```
+TrustedUserCAKeys /etc/ssh/sandbox_user_ca.pub
+RevokedKeys /etc/ssh/sandbox_revoked
+Match User sandbox-client
+    AuthenticationMethods publickey
+    AuthorizedKeysFile none
+    AuthorizedPrincipalsFile /etc/ssh/sandbox_principals
+    AllowTcpForwarding local
+    PermitOpen 127.0.0.1:7391
+    AllowStreamLocalForwarding no
+    AllowAgentForwarding no
+    X11Forwarding no
+    PermitTunnel no
+    PermitTTY no
+    ForceCommand /usr/bin/debug-sandbox-service access
+```
+
+OpenSSH 10.2 makes and shows such certificates, recognises a revoked one, and accepts this configuration [T]. No connection was made with it yet. `TrustedUserCAKeys` counts for the whole server, so the file of principals keeps these certificates to this account. `RevokedKeys` must exist, or nobody can log in with a key [A].
+
+**The connection.** `debug-sandbox-service connect NAME`, on the client, does this, and a unit of the user can start it:
+
+1. It logs in. The only command that the account can run prints the service's address and secret. They are written, with the name of the machine, to `$XDG_RUNTIME_DIR/debug-sandbox-service/service.json` on the client, mode 0600.
+2. It keeps `127.0.0.1:7391` of the client connected with the same of the service's machine, with `ssh -N -L`, `ExitOnForwardFailure`, `ServerAliveInterval` and `StrictHostKeyChecking yes`.
+3. If the connection breaks, it begins again, and so has the new secret if the service was started anew. At its end, it deletes the file.
+
+It uses the `ssh` of the system, and holds no keys. Who does not want it on the client can do the same with two commands of `ssh`.
+
+**The secret stays,** although SSH has checked the client: the end of the connection on the client is a port on `127.0.0.1`, which every program and web page there can try.
 
 ### What the network changes
 
 - **Broken connections are normal.** `wait_ms` and `after_stop` are for this: nothing is lost, and nothing happens twice. The service goes on without a connection until the times of section 8 are over.
-- **Time.** An action took 0.2 to 7 ms on one machine [T]. The way there and back in a local network adds about a millisecond or less by cable, and some by radio [A]. A client keeps its connection open, so that TLS does not begin anew each time.
+- **Time.** An action took 0.2 to 7 ms on one machine [T]. The way there and back in a local network adds about a millisecond or less by cable, and some by radio [A]. SSH is set up once, and not for each request.
 - **Programs are built and run with what the service's machine has:** its processor, its tools and its libraries. `GET /v1/info` tells them.
 
 ## 10. What clients must do
@@ -419,7 +468,7 @@ This is the task of the one who sets it up. The documentation of the service des
  agents that speak MCP ── stdio ──► adapter ── HTTP ──┘
 ```
 
-- **A command of the same program,** such as `debug-sandbox-service mcp`. The agent starts it, and it speaks MCP over standard input and output. It finds the service, also on another machine, and its secret like any other client. It opens no port.
+- **A command of the same program,** such as `debug-sandbox-service mcp`. The agent starts it, and it speaks MCP over standard input and output. It finds the service, also on another machine, and its secret like any other client: by the file of [section 9](#9-where-it-runs-and-who-may-use-it). It opens no port.
 - **It keeps what a model should not have to handle:** one workspace for each connection, made at the first call and deleted at the end; `after_stop`; and asking again while something runs.
 - **One tool for each thing that a model does:** about 15, near to those that [yoke gives its models](https://github.com/davidbarkhuizen/yoke/blob/main/docs/spec-llm-assembler-tools.md#4-the-tools-at-a-glance). They are not one for each HTTP request. Lists of tools cost tokens in every turn: one existing server measured about 17,300 tokens for its 98 tools, and 4,550 for a selection of 29.
 - **Asking the user** is the task of the agent, which knows its user. The adapter marks the tools that run something, as the protocol allows.
@@ -438,7 +487,8 @@ Without a network, in CI, with the external programs installed there. A test tha
 - **Sessions:** each request in each state; a crash; a loop with a condition; a change of memory; input while running; output that looks like GDB's answers; a program that ends GDB, writes to its channel, or blocks all signals; children after `fork`; a command that takes too long; a prompt without a line end, with pipes and with a terminal
 - **Repeating:** every `POST` twice with the same `request_id`; the same `step` twice with `after_stop`; a late `interrupt`; a stop between two waits; a connection that breaks before the answer
 - **Ending:** the client dies, the service is killed, `SIGTERM`, times run out. No process and no file is left
-- **Access:** no secret, a wrong one, `Origin`, `Host`; another address without TLS is refused at the start; a wrong certificate; a changed address; many wrong secrets, after which the right one still works
+- **Access:** no secret, a wrong one, `Origin`, `Host`; no address but `127.0.0.1` can be set; many wrong secrets, after which the right one still works
+- **SSH,** with a server of the test's own: a password, a key without a certificate, one that has run out, one that is revoked, one for another account, another authority, a machine without a certificate; a shell, a terminal, another port, a port in the other direction. All are refused. The service starts anew, and the connection finds the new secret
 - **Two machines,** by hand: the real task over the network, and a connection that breaks in the middle of a step
 - **The adapter:** each tool against the service; the agent goes away; the service does not run
 - **A real task,** by HTTP alone: find an index that is one too large in a sorting routine, by breakpoint, steps, registers and memory
@@ -450,7 +500,7 @@ Without a network, in CI, with the external programs installed there. A test tha
 | 1 | Sandbox, starter, output folder, control group and limits, as a library with tests. Also as a unit of the system, with nobody logged in | A program cannot get out in the tests, and each limit holds and is named |
 | | The OpenAPI file | Each request and answer has its form |
 | 2 | Live sessions, still without HTTP: start, step, continue, interrupt, breakpoints, registers, memory | The real task of section 13 passes |
-| 3 | HTTP, TLS, access, workspaces, files, jobs | The OpenAPI file and the service agree |
+| 3 | HTTP, access, SSH with certificates and `connect`, workspaces, files, jobs | The OpenAPI file and the service agree |
 | 4 | All of section 7, `after_stop`, `report`, ending | All tests pass |
 | 5 | A small client on the command line, documentation, first release | Somebody else can use it with the documentation alone |
 | 6 | The MCP adapter | An agent that speaks MCP does the real task with it |
@@ -497,16 +547,15 @@ If step 1 or 2 of the order of work fails, B is the way back.
 
 ## 16. Decisions and open questions
 
-**Decided by the owner on 30 December 2026:** a service and repository of its own; its name, `debug-sandbox-service`; models may run programs in it; the MIT licence, as for yoke; HTTP stays as the general interface, and MCP may come on top of it; the service will in practice run on another machine in the network, so that it can be isolated further.
+**Decided by the owner on 30 December 2026:** a service and repository of its own; its name, `debug-sandbox-service`; models may run programs in it; the MIT licence, as for yoke; HTTP stays as the general interface, and MCP may come on top of it; the service will in practice run on another machine in the network, so that it can be isolated further; clients on another machine come by SSH with certificates, from the first version on.
 
 Open. The text above assumes the recommendations.
 
 | | Question | Recommendation |
 |---|---|---|
 | 1 | Build it, or use what exists? | **Build it** ([section 15](#15-what-exists-already)) |
-| 2 | How is the way over the network protected? | **TLS in the service, with a certificate that the client is given once.** It works with each client and without other programs. The review prefers **a tunnel by SSH at first:** the service then listens only on `127.0.0.1` and needs no TLS, certificate or `pair`, so version 1 is smaller. The price is a tunnel that has to be kept up. Both can be had, one after the other. For the owner to decide |
-| 3 | Rust? | **Yes**, one program without a runtime. The one who builds it may have reasons for another |
-| 4 | May sessions change registers and memory? | **Yes.** It is a normal part of finding a mistake, and changes nothing outside the sandbox |
-| 5 | Raw commands of GDB? | **Yes.** Otherwise each missing feature needs a new version |
-| 6 | Workspaces that outlive the service? | **No.** The client has the sources |
-| 7 | MCP in the first release, or after it? | **After it,** as step 6. The interface has to settle first |
+| 2 | Rust? | **Yes**, one program without a runtime. The one who builds it may have reasons for another |
+| 3 | May sessions change registers and memory? | **Yes.** It is a normal part of finding a mistake, and changes nothing outside the sandbox |
+| 4 | Raw commands of GDB? | **Yes.** Otherwise each missing feature needs a new version |
+| 5 | Workspaces that outlive the service? | **No.** The client has the sources |
+| 6 | MCP in the first release, or after it? | **After it,** as step 6. The interface has to settle first |
