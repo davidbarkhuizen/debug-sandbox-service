@@ -2,7 +2,7 @@
 
 A service to build, run and debug programs in a sandbox, over HTTP and as an MCP server. Below, it is called **the service**.
 
-Proposed on 30 December 2026, and approved in general by the owner on the same day. Not built. The needs behind it came from [yoke](https://github.com/davidbarkhuizen/yoke), a text editor, which will be its first client. It can be read without knowing yoke.
+Proposed on 30 December 2026, approved in general by the owner, and revised after an independent review on the same day. Not built. The needs behind it came from [yoke](https://github.com/davidbarkhuizen/yoke), a text editor, which will be its first client. It can be read without knowing yoke.
 
 **How a claim is known:** **[T]** was tried on one x86-64 machine with Ubuntu, on a system program. **[H]** was read in the help text of a program. **[A]** is assumed. All examples are made up to show the form.
 
@@ -34,10 +34,9 @@ A program with a language model in it, or a person's own tool, wants to build a 
 - Running, with input, output, a time limit, and optionally a list of system calls
 - Live debugging with GDB
 - Looking at files: disassembly, headers, symbols
-- An adapter for MCP ([section 12](#12-the-mcp-adapter))
 - Running on the client's machine, or on another one in the same private network ([section 9](#9-where-it-runs-and-who-may-use-it))
 
-**Planned for, but not in version 1:** other languages (Rust, C++), 32-bit programs, profiling (`perf`), memory checking (Valgrind).
+**Planned for, but not in version 1:** an adapter for MCP ([section 12](#12-the-mcp-adapter)), which comes next; other languages (Rust, C++), 32-bit programs, profiling (`perf`), memory checking (Valgrind).
 
 **Not included:** attaching to processes that the service did not start; Windows; use by several users; access from the internet; images or containers of the client's choice; a network for the programs.
 
@@ -49,7 +48,7 @@ A program with a language model in it, or a person's own tool, wants to build a 
 | SVC-2 | A debugger session keeps its state between requests, until the client ends it or it has not been used for a set time |
 | SVC-3 | Each action of the debugger is a request of its own: start, step, continue, interrupt, breakpoints, registers, memory, call stack |
 | SVC-4 | Each stop says where the program is, why it stopped and what changed. A client can ask for more in the same request |
-| SVC-5 | A repeated or late request never moves a program twice |
+| SVC-5 | A repeated or late request never does its work twice: no second start, step, input, breakpoint, session or workspace |
 | SVC-6 | Everything that a client causes to start runs in a sandbox: no network, no files of the user, no environment of the user. Without a working sandbox, nothing is started |
 | SVC-7 | Time, memory, processes, files and output are limited. The client is told which limit was reached |
 | SVC-8 | Nothing survives its owner: ending a session, a workspace or the service ends all processes below it and deletes their files |
@@ -80,9 +79,16 @@ service ── workspace ─┬─ files
 - **HTTP/1.1 with JSON**, below `/v1`. Within `/v1`, fields and values may be added, and clients must ignore those that they do not know. Nothing is removed or changes its meaning.
 - **Unknown fields in a request** are an error. A client learns at once that it misspelt one.
 - **Addresses and register values** are text in hexadecimal, such as `"0x401000"`. JSON numbers are often read as floating point, which is not exact above 2^53.
-- **Names of files** have 1 to 100 letters, digits, `.`, `_`, `-`, and begin with a letter or digit. A `/` makes folders, at most 8 deep. `..` is refused.
+- **Names of files** have 1 to 100 letters, digits, `.`, `_`, `-`, and begin with a letter, digit or `_`. A `/` makes folders, at most 8 deep. `..` is refused.
 - **Text** that is not UTF-8 has replacement characters, and `"lossy": true`. With `"encoding": "base64"`, it is exact.
 - **Cut results** have `"truncated": true` and, where it makes sense, the place to go on from.
+
+### Repeating a request
+
+If the answer to a request is lost, a client cannot know whether it was carried out. Two things make it safe to send it again (SVC-5):
+
+- **`request_id`:** every `POST`, `PUT` and `PATCH` with a JSON body can have one, a text of up to 64 characters that the client makes up. A request with an id that was used before in the same workspace gets the first answer again, and nothing is done. If its content is another, that is `invalid_request`. For `POST /v1/workspaces`, the ids of the last 30 minutes count.
+- **`after_stop`,** in a session, is the number of the last stop that the client knows. If there has been another, the answer is `stop_changed`, and nothing is done. It is there for all that moves or changes the program: `step`, `continue`, `interrupt`, `command`, registers and memory. A late `interrupt` so cannot stop a later `continue`.
 
 ### Errors
 
@@ -101,10 +107,15 @@ The status is 4xx or 5xx, and the body is always:
 | 409 | `session_busy` | The program is running |
 | 409 | `stop_changed` | `after_stop` is not the last stop. `details.stop` is |
 | 409 | `session_exited` | The program has ended. `details` has `exit_code` and `signal` |
-| 409 | `file_in_use` | A session has this program open |
+| 409 | `session_closed` | The session was ended. `details.reason` is that of the state `closed` |
+| 409 | `not_a_file` | The name is that of a folder, or a folder in it is a file |
+| 413 | `too_large` | The body, a file or the workspace. `details.limit` |
 | 422 | `no_such_place`, `no_such_register`, `unreadable_memory` | The program has no such thing |
+| 422 | `debugger_refused` | GDB does not accept a condition, an expression or a place. `details.output` is what it said |
+| 422 | `launch_failed` | The program of a session cannot be started. `details.reason`: `not_found`, `not_executable`, `wrong_format` |
 | 424 | `program_missing` | `details.program` is not installed |
 | 429 | `too_many` | Of workspaces, sessions or jobs. `details.limit` |
+| 500 | `internal` | A mistake in the service. The log has more, and the answer has nothing about the client's data |
 | 503 | `no_sandbox` | `details.reason` |
 
 **A failure of the client's program is no error of the service.** An assembler that finds a mistake, a program that crashes and one that runs out of time are results, with status 200.
@@ -127,7 +138,11 @@ Requests that may take long have `wait_ms`: 30,000 by default, at most 60,000. I
 | `GET /v1/workspaces/{w}/jobs/{j}` | How it stands. `wait_ms` waits |
 | `DELETE /v1/workspaces/{w}/jobs/{j}` | Ends it |
 
-A workspace that no request has used for 30 minutes is deleted. A session of it counts as use only while requests for it come.
+A workspace that no request has used for 2 hours is deleted. A session of it counts as use only while requests for it come.
+
+### How a program ended
+
+From outside `bwrap`, a crash by signal 11 and a program that calls `exit(139)` look the same, and a program that is not there looks like one that ended with 1 [T]. So a small starter runs inside: the service's own binary, bound read only. It starts the program and reports how it really ended, or why it did not start.
 
 ### Kinds of job
 
@@ -142,17 +157,21 @@ A workspace that no request has used for 30 minutes is deleted. A session of it 
 | `disassemble` | `file`; `section`; `start`, `end` (addresses); `syntax` | `objdump` |
 | `headers` | `file` | `readelf` |
 
-`flags` may not name the output, the format or include folders: these have fields of their own, and two answers could contradict each other. Otherwise they are not checked, as the sandbox holds whatever they do. Debug information is always asked for.
+`flags` may not name the output, the format or include folders: these have fields of their own, and two answers could contradict each other. That is for clarity and is no protection: `@file` gets round it, and `-wrapper` makes `gcc` run any program [T]. **Building is running hostile code,** and is held only by the sandbox ([section 8](#files-that-come-out-of-the-sandbox)). Debug information is always asked for.
+
+Building starts in `/work`, and the folder of the source is among the include folders, so that `.include` and `#include` find what is beside it.
+
+**A new file takes the place of an old one in one step.** A session that has the old program open keeps it.
 
 **The answer:**
 
 | Field | |
 |---|---|
 | `id`, `kind`, `status` | `running`, `done` |
-| `outcome` | `ok`, `failed` (it ended with an error code), `crashed` (by a signal), `timeout`, `limit` (`limit` names it), `cancelled` |
+| `outcome` | `ok`, `failed` (it ended with an error code), `crashed` (by a signal), `not_started` (`reason` as for `launch_failed`), `timeout`, `limit` (`limit` names it), `cancelled` |
 | `exit_code`, `signal` | One of them is null |
 | `stdout`, `stderr`, `duration_ms` | |
-| `result` | By kind: `calls` of a trace; `lines` of a disassembly; `architecture`, `entry`, `sections`, `symbols` of headers |
+| `result` | By kind: `calls` of a trace, and `text`, the lines of `strace` as they are; `lines` of a disassembly; `architecture`, `entry`, `sections`, `symbols` of headers |
 
 ```json
 POST /v1/workspaces/w1f3/jobs
@@ -167,7 +186,7 @@ POST /v1/workspaces/w1f3/jobs
 | Request | Does |
 |---|---|
 | `POST …/sessions` | Starts a program under the debugger, and stops it before its first instruction |
-| `GET …/sessions/{s}` | How it stands, with the last stop. `wait_ms` waits for the next one |
+| `GET …/sessions/{s}` | How it stands, with the last stop. With `wait_ms`, it answers as soon as the program is not `running`, so at once if it has stopped in the meantime |
 | `POST …/sessions/{s}/step` | Goes on by some instructions |
 | `POST …/sessions/{s}/continue` | Goes on until something stops it |
 | `POST …/sessions/{s}/interrupt` | Stops it now |
@@ -188,6 +207,7 @@ POST /v1/workspaces/w1f3/jobs
 | `program` | required | A file of the workspace |
 | `arguments`, `environment`, `stdin` | | As for `run`. Without `stdin`, the input stays open for `/input` |
 | `syntax` | `intel` | Of disassembly |
+| `terminal` | `false` | The program gets a terminal in place of pipes, below |
 | `commands` | | Of GDB, before the program starts |
 | `report` | | What each stop shows, below |
 
@@ -197,9 +217,11 @@ POST /v1/workspaces/w1f3/jobs
             step, continue
   stopped ─────────────────► running ─► exited
      ▲                          │
-     └── breakpoint, signal, ───┘        any ─► closed   (ended, too long unused, limit)
+     └── breakpoint, signal, ───┘        any ─► closed
          end of step, interrupt
 ```
+
+`closed` has a `reason`: `ended`, `unused`, `too_long`, `limit` (with `limit`), `debugger_lost`, `not_stoppable`. A closed session answers `GET` with its reason and last stop until its workspace is deleted. Everything else gets `session_closed`.
 
 Requests that need a program at rest get `session_busy` while it runs. They never wait in a queue. `interrupt`, `output`, `input`, `GET` and `DELETE` always work. An exited session can still be asked for its output and its last stop.
 
@@ -211,10 +233,12 @@ Requests that need a program at rest get `session_busy` while it runs. They neve
  "address": "0x401032", "place": "sort+18", "source": "sort.s:18",
  "next": ["mov eax,DWORD PTR [rdi+rcx*4]", "cmp eax,edx"],
  "changed": {"rcx": {"from": "0x3", "to": "0x4"}, "eflags": {"from": "0x246", "to": "0x202"}},
- "output": {"from": 0, "to": 0}}
+ "thread": 1, "output": {"from": 0, "to": 0, "parts": []}}
 ```
 
-- `reason`: `start`, `step`, `breakpoint`, `watchpoint`, `signal`, `interrupt`, `timeout`.
+- `reason`: `start`, `step`, `breakpoint`, `watchpoint`, `signal`, `interrupt`, `timeout`, `changed` (the client changed registers or memory), `command`.
+- `thread` is the number of the thread that stopped. All others stand still too.
+- `output` is what the program wrote since the stop before, up to 4,096 characters, with its position for `GET output`. `stdout` and `stderr` are told apart, except with a terminal.
 - **A crash is a stop**, with `signal`. The program still stands at the instruction that caused it, which is what a client wants to look at.
 - `changed` compares with the stop before.
 
@@ -226,27 +250,37 @@ Requests that need a program at rest get `session_busy` while it runs. They neve
 
 The answer then has these too. An `address` may be an expression that GDB knows, such as `$rdi+$rcx*4`. For a client with a model, the time goes into the model's turns: an action in a session took 0.2 to 7 ms, and starting GDB about 0.2 s [T].
 
+**While it is stopped, everything of the session stands still.** GDB stops only the program itself: a child made by `fork` ran on [T]. So the service freezes the control group of the program between requests, without GDB.
+
+### Input and output of the program
+
+They are pipes. The C library then holds output back until it has enough: at a breakpoint after `printf("Name: ")`, the text had not arrived [T]. With `"terminal": true`, the program gets a terminal of its own, and its lines arrive as a person would see them.
+
 ### Moving
 
 | Request | Fields |
 |---|---|
-| `step` | `mode`: `into`, one instruction each (GDB's `stepi`), or `over`, past calls (`nexti`) [H]; `count`: 1 to 10,000, 1 by default; `after_stop`; `report`; `wait_ms` |
+| `step` | `mode`: `into`, one instruction each (GDB's `stepi`), or `over`, past calls (`nexti`) [H]; `count`: 1 to 10,000, 1 by default; `timeout_ms`; `after_stop`; `report`; `wait_ms` |
 | `continue` | `until`: a place, once; `timeout_ms`; `after_stop`; `report`; `wait_ms` |
 
-- **`after_stop`** is the number of the last stop that the client knows. If there has been another, the answer is `stop_changed`, and nothing moves. A client that repeats a request after a broken connection is safe with it, so clients should always send it (SVC-5).
+- **`after_stop`** makes it safe to repeat a request ([section 5](#repeating-a-request)). Clients should always send it.
 - `count` ends early at a breakpoint, a signal or the end. `steps_done` says how far it came.
-- After `timeout_ms`, the program is stopped where it is, and can be looked at.
+- After `timeout_ms`, the program is stopped where it is, and can be looked at. This holds for `step` too: a call that is stepped over may wait for ever.
+- **Stopping has to work with every program.** By default, GDB did not even answer `-exec-interrupt` while the program ran. With `mi-async on`, it answered, but a program that blocks its signals went on. With `non-stop on` as well, that program stopped [T]. So both are set before the start. If no stop comes within 2 seconds, the session is closed as `not_stoppable`.
 
 ### Breakpoints, registers, memory
 
-- A breakpoint has one of `at` (a name, `file:line` or address) and `watch` (an expression), and optionally `condition`, `access`: `write`, `read`, `any`, and `ignore`, a number of hits to pass over.
+- A breakpoint has one of `at` (a name, `file:line` or address) and `watch`, and optionally `condition`, `access`: `write`, `read`, `any`, and `ignore`, a number of hits to pass over.
+- `watch` is an expression, or `{"address": "&total", "length": 8}`. For a label in assembler, only the second works, as GDB does not know its type [T]. The processor can watch four places of up to 8 bytes at once [A].
 - `GET registers?names=rdi,rip` or `?group=general`, `flags`, `vector`, `all`. Flags are also given by name.
 - `GET memory?address=$rsp&length=64&format=hex`, or `words`, `text`, `instructions`. At most 4,096 bytes. If only the first can be read, they are returned, with `truncated`.
 - Changing registers or memory makes a new stop number, as the state is another.
 
 ### Raw commands
 
-`{"command": "info symbol 0x401032"}` gives `{"output": "…", "session": {…}}`. GDB can start a shell [H], but only in the sandbox, so commands are not filtered. A command that moves the program makes a stop like any other. It must not be able to disturb the service's own connection to GDB: commands that would change that are refused.
+`{"command": "info symbol 0x401032"}` gives `{"output": "…", "session": {…}}`. GDB can start a shell [H], but only in the sandbox, so commands are not filtered. A command that moves the program makes a stop like any other. `error` is true if GDB reported one. A command has 10 seconds.
+
+**A command can break the service's connection to GDB,** and no filter could prevent that: `python`, `source` and `define` lead to every setting. If GDB no longer answers as it should, the session is closed as `debugger_lost`.
 
 ## 8. The sandbox
 
@@ -255,22 +289,36 @@ Made with `bwrap` (Bubblewrap) for each job and each session. No field of a requ
 | Part | Building | Running and debugging |
 |---|---|---|
 | `/usr`, with `/lib`, `/lib64`, `/bin` as links to it | Read only | Read only |
-| `/work`, the workspace | Can be written | Read only |
+| `/work`, the workspace | Read only | Read only |
+| `/out`, a new and empty folder for each job | Can be written | Not there |
 | `/tmp`, in memory | Yes | Yes. The program starts here |
 | `/proc`, `/dev` | Small ones of its own | The same |
+| `/etc/alternatives` | Read only: `cc` is a link to it, and does not run without [T] | The same |
 | Everything else: home, `/etc`, sockets, other processes | Not there | Not there |
 | Network | None | None |
 | Environment | `PATH` only | `PATH`, and what the request gives |
 
 **Building is not harmless either.** `.incbin` and `#include` can put any readable file into the output, and an error message can quote it.
 
-**Hardening.** `--unshare-all --unshare-user --disable-userns` lets nothing inside make further namespaces, where many defects of Linux were found. `--disable-userns` needs `--unshare-user` beside it, or `bwrap` refuses [T]. A list of refused system calls (`--seccomp` [H]) comes on top: `bpf`, `perf_event_open`, `userfaultfd`, `io_uring`, kernel modules, keys. It must leave `ptrace` and `personality`, which GDB needs [A].
+### Files that come out of the sandbox
+
+What runs in a build can write anything where it may write, also a link to a file outside, a pipe that never ends or a device. In a trial, `gcc -wrapper` ran a script that put a link in the place of the output. **Whoever read that file from outside got the content of a file outside the workspace** [T]. So:
+
+- A build cannot write to the workspace, only to `/out`.
+- When everything in the sandbox has ended, the service takes **only the output that was named:** a regular file, not too large. It copies the content to a new file in the workspace. All else in `/out` is deleted.
+- **Every access of the service to such files** follows no link and leaves no folder (`openat2` with `RESOLVE_BENEATH` and `RESOLVE_NO_SYMLINKS`), does not wait (`O_NONBLOCK`), and looks at the kind of file after opening it.
+
+**Hardening.** `--unshare-all --unshare-user --disable-userns` lets nothing inside make further namespaces, where many defects of Linux were found. `--disable-userns` needs `--unshare-user` beside it, or `bwrap` refuses [T]. A list of refused system calls (`--seccomp` [H]) comes on top: `bpf`, `perf_event_open`, `userfaultfd`, `io_uring`, kernel modules, keys. It must leave `ptrace` and `personality`, which GDB needs [A]. Calls by the 32-bit and x32 ways are refused altogether: `int 0x80` works in the sandbox [T], and would get round a list for 64 bits. Sockets are allowed only as `AF_UNIX`, `AF_INET` and `AF_INET6`: others, such as `AF_VSOCK`, are not held by a network of its own. `--new-session` keeps a program from the terminal in which the service was started.
 
 **What was tried [T]:** GDB, by its machine interface, in such a sandbox and below `systemd-run --user --scope` with limits of memory and processes. It started a program, made single steps, kept its state while idle, read registers and memory, and ran it to the end. `strace` worked too. **Not tried:** reaching the limits, the list of system calls, several sessions at once, and a start over SSH or without a desktop.
 
 **What remains.** A sandbox shares the kernel with the rest of its machine. A program that uses a defect of Linux could get out of it, and would then have what the service's account has on that machine. Two things make that matter less: a machine of its own for the service ([section 9](#9-where-it-runs-and-who-may-use-it)), which has nothing on it worth taking, and later a virtual machine in the place of `bwrap`, behind the same interface.
 
-**GDB is inside, with the program.** A hostile program could attack GDB, or imitate it. So the service treats everything from GDB as untrusted input, and the program's output goes through a channel of its own.
+**GDB is inside, with the program.** A hostile program could attack GDB, or imitate it. So the service treats everything from GDB as untrusted input, and the program's output goes through a channel of its own. That is not enough: **with pipes, the program opened GDB's output by `/proc`, and wrote a false stop into it. With a pair of sockets, it could not** [T]. So GDB is connected by sockets. The service also needs `kernel.yama.ptrace_scope` of at least 1, or a program could change GDB's memory [A], and `info` reports it. A program can still end GDB. That is a session closed as `debugger_lost`.
+
+GDB starts with `-nx`, `auto-load off` and `debuginfod enabled off`.
+
+**Handlers for crashes** run outside the sandbox. On Ubuntu, `apport` gets each program that crashes [T], and might keep its memory. The guide for setting up turns that off, and `info` warns if it is on.
 
 ### Limits
 
@@ -280,19 +328,22 @@ They are settings of the service. A request can only ask for less.
 |---|---|
 | Time of a building job | 30 s |
 | Time of `run`, and of one `continue` | 30 s, at most 120 s |
-| A session without a request | 10 minutes |
-| A session in all | 2 hours |
+| A session or workspace without a request | 2 hours, as a user may read for long. It stands still and costs little |
+| A session in all | 8 hours |
 | Memory of a job or session, all its processes together | 512 MB, without swap |
+| Processor, for a job or session | 2 cores, by `cpu.max` |
 | Processes | 64 |
 | Output that is kept | 1 MB for each job or session. The oldest goes first in a session. A job is ended |
-| One file, one workspace | 16 MB, 64 MB |
-| Sessions, workspaces | 4, 8 |
+| One file, one workspace | 16 MB (`RLIMIT_FSIZE`), 64 MB (counted when a file is added) |
+| Sessions, jobs at once, workspaces | 4, 4, 8 |
 
-Limits for all processes together need a control group, by `systemd-run --user --scope` or directly. If that cannot be had, the service does not start anything, as without a sandbox.
+**Limits for all processes together need a control group.** The service makes them itself, below one that `systemd` hands to it (`Delegate=yes`). This worked in a unit of the user, with limits of memory and processes, and with `cgroup.kill` to end all at once [T]. `memory.events` tells that memory was the reason, which nothing else does [T].
+
+`systemd-run --user --scope` is no way for a machine without a login: it fails there, as there is no session [T]. If no control group can be had, the service does not start anything, as without a sandbox.
 
 ### Ending
 
-- `bwrap --die-with-parent` ends what is inside if the service dies.
+- `bwrap --die-with-parent` ends what is inside if the service dies. **It follows the thread that started it, and not the process:** when that thread ended, the sandbox was killed although the process went on [T]. So one thread starts all sandboxes, and lives as long as the service.
 - At its start, the service deletes what an earlier one left.
 - `SIGTERM` ends all sessions first.
 
@@ -325,15 +376,15 @@ This is the task of the one who sets it up. The documentation of the service des
 |---|---|
 | It listens on `127.0.0.1`, unless a setting names another address. It never chooses "all addresses" by itself | Being open by mistake |
 | **On any other address it speaks only HTTPS.** Without a certificate, it does not start. Its first start makes one of its own | Listening, and changing what is sent |
-| The client is given the certificate once, and accepts only that one | Another machine that pretends to be the service |
+| The client is given the certificate once, and accepts only that one. It is made out to the fixed name `debug-sandbox-service`, which the client checks whatever the address is, so that the address may change. It is valid for 10 years, and not marked as one that can sign others | Another machine that pretends to be the service |
 | Every request needs `Authorization: Bearer SECRET`, of 256 random bits | Others in the network, other users and programs |
-| After 10 wrong secrets in a minute, an address has to wait | Guessing, and filling the log |
-| A request with an `Origin` header is refused, and so is a `Host` that is not one of the service's own names. There are no CORS headers | Web pages, also with a changed DNS name |
+| Wrong secrets are logged at most once a minute, with their number. Nobody is locked out: all programs of a machine share `127.0.0.1`, so any of them, or a web page, could lock out the user. 256 random bits cannot be guessed | Filling the log |
+| A request with an `Origin` header is refused, and so is a `Host` that is not one of the service's own names, its address or `localhost`. There are no CORS headers | Web pages, also with a changed DNS name |
 | Secrets are compared in constant time, and never logged | Guessing |
 
 **On the same machine,** the service makes a new secret at each start, and writes it with its address to `$XDG_RUNTIME_DIR/debug-sandbox-service/service.json`, mode 0600. Clients find it there.
 
-**On another machine,** the secret stays the same until the user changes it. `debug-sandbox-service pair` makes a file with address, certificate and secret. The user copies it to the client, for example with `scp`, and keeps it readable only for themselves. `pair --new` makes the earlier one invalid.
+**On another machine,** the secret stays the same until the user changes it. `debug-sandbox-service pair`, run as the service's account, makes a file with address, certificate and secret. The user copies it to the client, for example with `scp`, and keeps it readable only for themselves. `pair --new` makes the earlier one invalid.
 
 **The secret gives all that the service can do.** It does not separate its clients from each other, except that ids of workspaces cannot be guessed. It is not made for the open internet.
 
@@ -348,16 +399,16 @@ This is the task of the one who sets it up. The documentation of the service des
 - **Ask the user** before programs are run for the first time, if a model decides what is run
 - Send only sources that the model or the user may see. The service returns whatever the build puts into messages
 - Treat all output as untrusted: control characters, and text that is meant to mislead a model
-- Send `after_stop`
+- Send `after_stop` and `request_id`
 - Delete the workspace at the end
 
 ## 11. How it is built
 
 - **Rust, one program**, without a part in C. GDB is driven by its machine interface (`--interpreter=mi3` [T]).
-- **External programs** are looked for in `/usr/bin` only: `bwrap`, `systemd-run`; `as`, `ld`, `objdump`, `readelf`, `cc`, `gdb`, `strace`; `nasm`. The first two are required.
-- **Started by the user**, or by `systemd`, on a machine of its own with an account of its own. Clients do not start it. It has to work without a desktop and without anybody logged in.
+- **External programs** are looked for in `/usr/bin` only: `bwrap`; `as`, `ld`, `objdump`, `readelf`, `cc`, `gdb`, `strace`; `nasm`. The first is required. Links such as that of `cc` lead to `/etc/alternatives`.
+- **Started by the user**, or by `systemd`, on a machine of its own with an account of its own. Clients do not start it. It has to work without a desktop and without anybody logged in, so the main way is a unit of the system with `User=`, `Delegate=yes` and `RuntimeDirectory=`. The unit is part of the repository. Ubuntu restricts further namespaces, and needs an AppArmor profile for `bwrap`: 26.04 has one, 24.04 may not [A].
 - **A debugger behind a border of its own** in the code, so that LLDB could come later. The interface has GDB's name only in `command` and `commands`.
-- **The interface is described** in an OpenAPI file in the repository, and tests compare it with the service.
+- **The interface is described** in an OpenAPI file in the repository, and tests compare it with the service. It is written before step 2, and has the form of each answer. This document shows only the most important ones.
 
 ## 12. The MCP adapter
 
@@ -381,12 +432,13 @@ This is the task of the one who sets it up. The documentation of the service des
 Without a network, in CI, with the external programs installed there. A test that needs a missing one fails in CI, and says elsewhere that it was skipped.
 
 - **The sandbox**, with small hostile programs: home, `/etc`, environment, other workspaces, other processes, network, the service's own port and secret, further namespaces
-- **Building:** `.incbin` and `#include` of files outside; links; names with `..`
-- **Limits:** no end, ignored signals, memory, processes without end, output without end, large files
-- **Sessions:** each request in each state; a crash; a loop with a condition; a change of memory; input while running; output that looks like GDB's answers; a program that attacks GDB
-- **Repeating:** the same `step` twice with `after_stop`; a connection that breaks before the answer
+- **Building:** `.incbin` and `#include` of files outside; links; names with `..`; `gcc -wrapper`; an output that is a link, a pipe, a device or a folder; two builds at once
+- **Starting:** `cc`; a program that is not there, not executable or of a wrong format; `exit(139)` and signal 11 are told apart; a thread of the service that ends
+- **Limits:** no end, all processors in use, ignored signals, memory, processes without end, output without end, large files
+- **Sessions:** each request in each state; a crash; a loop with a condition; a change of memory; input while running; output that looks like GDB's answers; a program that ends GDB, writes to its channel, or blocks all signals; children after `fork`; a command that takes too long; a prompt without a line end, with pipes and with a terminal
+- **Repeating:** every `POST` twice with the same `request_id`; the same `step` twice with `after_stop`; a late `interrupt`; a stop between two waits; a connection that breaks before the answer
 - **Ending:** the client dies, the service is killed, `SIGTERM`, times run out. No process and no file is left
-- **Access:** no secret, a wrong one, `Origin`, `Host`; another address without TLS is refused at the start; a wrong certificate; many wrong secrets
+- **Access:** no secret, a wrong one, `Origin`, `Host`; another address without TLS is refused at the start; a wrong certificate; a changed address; many wrong secrets, after which the right one still works
 - **Two machines,** by hand: the real task over the network, and a connection that breaks in the middle of a step
 - **The adapter:** each tool against the service; the agent goes away; the service does not run
 - **A real task,** by HTTP alone: find an index that is one too large in a sorting routine, by breakpoint, steps, registers and memory
@@ -395,7 +447,8 @@ Without a network, in CI, with the external programs installed there. A test tha
 
 | | What | Done when |
 |---|---|---|
-| 1 | Sandbox, control group and limits, as a library with tests. Also over SSH and without a desktop | A program cannot get out in the tests, and each limit holds |
+| 1 | Sandbox, starter, output folder, control group and limits, as a library with tests. Also as a unit of the system, with nobody logged in | A program cannot get out in the tests, and each limit holds and is named |
+| | The OpenAPI file | Each request and answer has its form |
 | 2 | Live sessions, still without HTTP: start, step, continue, interrupt, breakpoints, registers, memory | The real task of section 13 passes |
 | 3 | HTTP, TLS, access, workspaces, files, jobs | The OpenAPI file and the service agree |
 | 4 | All of section 7, `after_stop`, `report`, ending | All tests pass |
@@ -408,7 +461,7 @@ The two parts with the most risk come first. If one of them fails, little is los
 
 Looked up on 30 December 2026, in the projects' own descriptions. None of them was installed or tried.
 
-**Debuggers for models: there are many, and none has a sandbox of its own.** All of these speak MCP.
+**Debuggers for models: there are many. One was found that starts GDB in containers, and none that builds, limits and debugs.** All of these speak MCP.
 
 | Project | Stars, licence | What it has | What is missing here |
 |---|---|---|---|
@@ -417,8 +470,9 @@ Looked up on 30 December 2026, in the projects' own descriptions. None of them w
 | [signal-slot/mcp-gdb](https://github.com/signal-slot/mcp-gdb) | 164, none found, JavaScript | GDB with stepping, memory, registers | Building, a sandbox. Without a licence, it cannot be built upon |
 | [pansila/mcp_server_gdb](https://github.com/pansila/mcp_server_gdb) | 69, MIT, Rust | Several sessions, registers, memory | Building, a sandbox. No change since September 2025 |
 | [smadi0x86/MDB-MCP](https://github.com/smadi0x86/MDB-MCP) | 75, GPL-3.0, Python | GDB and LLDB | A sandbox: its own text advises to use one |
+| [Mistyovo/gdb-mcp](https://github.com/Mistyovo/gdb-mcp) | not looked up, MIT | GDB in Docker containers that are thrown away | Building, an HTTP interface and limits, by its description |
 
-**Sandboxes for programs: there are good ones, and none has a debugger.**
+**Sandboxes for programs: there are good ones, and none has a debugger.** For step 1, [sandkasten](https://github.com/Defelo/sandkasten) (Rust) and go-judge are worth reading.
 
 | Project | Stars, licence | | What is missing here |
 |---|---|---|---|
@@ -450,7 +504,7 @@ Open. The text above assumes the recommendations.
 | | Question | Recommendation |
 |---|---|---|
 | 1 | Build it, or use what exists? | **Build it** ([section 15](#15-what-exists-already)) |
-| 2 | How is the way over the network protected? | **TLS in the service, with a certificate that the client is given once.** It works with each client and without other programs. A tunnel by SSH or WireGuard is possible too, and needs nothing from the service |
+| 2 | How is the way over the network protected? | **TLS in the service, with a certificate that the client is given once.** It works with each client and without other programs. The review prefers **a tunnel by SSH at first:** the service then listens only on `127.0.0.1` and needs no TLS, certificate or `pair`, so version 1 is smaller. The price is a tunnel that has to be kept up. Both can be had, one after the other. For the owner to decide |
 | 3 | Rust? | **Yes**, one program without a runtime. The one who builds it may have reasons for another |
 | 4 | May sessions change registers and memory? | **Yes.** It is a normal part of finding a mistake, and changes nothing outside the sandbox |
 | 5 | Raw commands of GDB? | **Yes.** Otherwise each missing feature needs a new version |
