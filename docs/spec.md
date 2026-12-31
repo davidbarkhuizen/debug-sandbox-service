@@ -96,7 +96,7 @@ What is particular to this service:
 - **A call without its context does nothing.** After a restart, or when a context has ended, the answer is `no_such_context`. The service never makes a context by itself. Otherwise it would seem to a model that its files had vanished, and a repeated call could run a second time (SVC-5).
 - **One call at a time** for each context. A second one gets `busy`, unless it has the same `request_id`: then it waits for the first answer.
 - **A broken connection means nothing:** the work goes on, and the answer is kept for the repeat. Only `stop` stops it.
-- **`stop`** ends a job, with `"ended": "stopped"`. The program of a session is stopped where it is, and the session stays: the call then answers with a stop whose reason is `interrupt`. For a call that is over, it does nothing. If it arrives before its call, that call is not carried out.
+- **`stop`** ends a job. The program of a session is stopped where it is, and the session stays. The call that was running is answered with 422 `stopped`, as the common interface wants it. What the program did until then is seen by the next call: `inspect_registers_state` says where it stands. For a call that is over, `stop` does nothing. If it arrives before its call, that call is not carried out.
 - **`DELETE`** during a call ends that too.
 - **`email`** is not used, and is not an error.
 - **`problems`** names missing programs, a sandbox that does not work, handlers for crashes that are on, `ptrace_scope` 0, and a machine that is too small for the limits.
@@ -146,7 +146,7 @@ A session is closed with a reason: closed by the client, replaced by another, no
 
 **GDB runs with `mi-async on` and `non-stop off`.** So a stop holds for all threads. With `non-stop on`, only the thread at the breakpoint stopped. Another one went on, and its registers could not be read [T].
 
-**To stop a program, the service sends `SIGSTOP` to it from outside,** with `handle SIGSTOP stop print nopass` in GDB. `-exec-interrupt` did not stop a program that blocks its signals. `SIGSTOP` stopped it with both of its threads, their registers could be read, and it went on and could be stopped again [T]. Such a stop has the reason `interrupt` or `timeout`, and not `signal`. If no stop comes within 2 seconds, the session is closed as `not_stoppable`.
+**To stop a program, the service sends `SIGSTOP` to it from outside,** with `handle SIGSTOP stop print nopass` in GDB. `-exec-interrupt` did not stop a program that blocks its signals. `SIGSTOP` stopped it with both of its threads, their registers could be read, and it went on and could be stopped again [T]. If a time was over, the reason of such a stop is `timeout`, and not `signal`. If no stop comes within 2 seconds, the session is closed as `not_stoppable`.
 
 **While it is stopped, everything of the session stands still.** GDB stops only the program itself: a child made by `fork` ran on [T]. So the service freezes the control group of the program between calls, without GDB:
 

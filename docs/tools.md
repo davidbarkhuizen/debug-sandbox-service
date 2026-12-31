@@ -58,7 +58,6 @@ A field `ended` says how a program came to its end:
 | `signal` | `signal` is there, such as `"SIGSEGV"`. `exit_code` is null |
 | `timeout` | Its time was over |
 | `limit` | `limit` names it: `memory`, `processes`, `output`, `file_size` |
-| `stopped` | The client stopped it |
 | `not_started` | `reason`: `not_found`, `not_executable`, `wrong_format` |
 | `starter_lost` | It is not known. The program has probably attacked its surroundings |
 
@@ -222,7 +221,7 @@ Starts a program under GDB, and stops it before its first instruction. An earlie
 | Field | |
 |---|---|
 | `status` | `stopped`, or `exited`. Then there are only `exit_code`, `signal` and `output` |
-| `reason` | `start`, `step`, `breakpoint`, `watchpoint`, `signal`, `timeout`, `interrupt` (the client stopped it) |
+| `reason` | `start`, `step`, `breakpoint`, `watchpoint`, `signal`, `timeout` |
 | `signal` | Such as `"SIGSEGV"`, or null |
 | `address`, `place`, `source` | Such as `0x401032`, `sort+18` and `sort.s:18`. The last two only if they are known |
 | `next_instruction` | The one that comes next, in Intel syntax unless `startup_command` says otherwise |
