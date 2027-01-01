@@ -353,6 +353,88 @@ pub fn clean(text: &str) -> String {
 mod tests {
     use super::*;
 
+    /// Each option, what a file says instead, and then what `ssh` has to say of it.
+    /// Of some it says nothing if they are off.
+    const AGAINST: [(&str, &str, Option<&str>); OPTIONS.len()] = [
+        ("BatchMode", "no", Some("yes")),
+        ("PreferredAuthentications", "password", Some("publickey")),
+        ("PubkeyAuthentication", "no", Some("true")),
+        ("IdentitiesOnly", "no", Some("yes")),
+        ("StrictHostKeyChecking", "no", Some("true")),
+        ("HostKeyAlgorithms", "ssh-ed25519", Some(CERTIFICATES)),
+        ("NoHostAuthenticationForLocalhost", "yes", Some("no")),
+        ("VerifyHostKeyDNS", "yes", Some("false")),
+        ("KnownHostsCommand", "/usr/bin/true", None),
+        ("ControlMaster", "auto", Some("false")),
+        ("ControlPath", "/tmp/control", None),
+        ("ControlPersist", "yes", Some("no")),
+        ("ForkAfterAuthentication", "yes", Some("no")),
+        ("ProxyCommand", "/usr/bin/true", None),
+        ("ProxyJump", "other", None),
+        ("SessionType", "none", Some("default")),
+        ("RemoteCommand", "true", None),
+        ("ExitOnForwardFailure", "no", Some("yes")),
+        ("ForwardAgent", "yes", Some("no")),
+        ("ForwardX11", "yes", Some("no")),
+        ("Tunnel", "yes", Some("false")),
+        ("UpdateHostKeys", "yes", Some("false")),
+        ("AddKeysToAgent", "yes", Some("false")),
+        ("PermitLocalCommand", "yes", Some("no")),
+        ("ConnectTimeout", "1000", Some("10")),
+        ("ConnectionAttempts", "9", Some("1")),
+        ("ServerAliveInterval", "0", Some("10")),
+        ("ServerAliveCountMax", "1000", Some("2")),
+        ("LogLevel", "QUIET", Some("INFO")),
+        ("VisualHostKey", "yes", Some("no")),
+        ("CanonicalizeHostname", "yes", Some("false")),
+    ];
+
+    /// Only the beginning, as it is long.
+    const CERTIFICATES: &str = "ssh-ed25519-cert-v01@openssh.com,";
+
+    #[test]
+    fn no_file_can_turn_off_an_option() {
+        let program = Path::new("/usr/bin/ssh");
+        if !program.exists() {
+            assert!(std::env::var_os("CI").is_none(), "ssh is not installed");
+            eprintln!("SKIPPED: ssh is not installed");
+            return;
+        }
+        let folder = tempfile::tempdir().expect("a folder");
+        for (name, other, wanted) in AGAINST {
+            let config = folder.path().join(name);
+            std::fs::write(&config, format!("{name} {other}\n")).expect("a file");
+            let ssh = Ssh {
+                program: program.into(),
+                starter: PathBuf::new(),
+                config: Some(config.clone()),
+                account: "client".into(),
+                machine: "machine".into(),
+                port: 7391,
+            };
+            // What it says of this option.
+            let says = |arguments: Vec<OsString>| {
+                let output = Command::new(program).arg("-G").args(arguments).output();
+                let output = output.expect("ssh starts");
+                let output = String::from_utf8(output.stdout).expect("text");
+                if output.is_empty() {
+                    return Some("an error".into());
+                }
+                let start = format!("{} ", name.to_lowercase());
+                let mut lines = output.lines();
+                lines.find_map(|line| line.strip_prefix(&start).map(str::to_owned))
+            };
+            let is_right = |said: Option<String>| match (said, wanted) {
+                (Some(said), Some(wanted)) if wanted == CERTIFICATES => said.starts_with(wanted),
+                (said, wanted) => said.as_deref() == wanted,
+            };
+            assert!(is_right(says(ssh.arguments())), "{name}");
+            // Else this would show nothing.
+            let without = vec!["-F".into(), config.into(), "machine".into()];
+            assert!(!is_right(says(without)), "{name} is not as the file says");
+        }
+    }
+
     #[test]
     fn what_is_shown_has_no_hidden_characters_and_an_end() {
         let text = "a\tb\u{1b}[2Jc\nd\u{202e}e\u{e9}\r\n";

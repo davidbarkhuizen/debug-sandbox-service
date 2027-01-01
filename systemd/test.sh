@@ -416,7 +416,8 @@ unit=debug-sandbox-connect@no-machine.invalid.service
 as install -m 644 systemd/user/debug-sandbox-connect@.service "$home/.config/systemd/user/"
 as systemctl --user daemon-reload
 as systemctl --user start "$unit"
-tries() { journalctl --user-unit "$unit" -o cat --no-pager | grep -F 'no connection to no-machine.invalid: '; }
+# Not by --user-unit, which means the units of root here.
+tries() { journalctl "_SYSTEMD_USER_UNIT=$unit" -o cat --no-pager | grep -F 'no connection to no-machine.invalid: '; }
 soon "it tries" tries
 as systemctl --user stop "$unit"
 [[ $(as systemctl --user show -P Result "$unit") == success ]] || fail "it did not end well"
