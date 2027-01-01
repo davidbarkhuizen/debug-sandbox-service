@@ -37,6 +37,13 @@ TimeoutStopSec=15
 CacheDirectory=debug-sandbox-service
 CacheDirectoryMode=0700
 
+# The file by which clients find the service: /run/debug-sandbox-service/service.json.
+# It is for the group sandbox-client alone. A process can give a file only to a
+# group that it is in.
+RuntimeDirectory=debug-sandbox-service
+RuntimeDirectoryMode=0755
+SupplementaryGroups=sandbox-client
+
 # What follows is for a program that got out of its sandbox.
 NoNewPrivileges=yes
 CapabilityBoundingSet=
@@ -48,6 +55,8 @@ PrivateIPC=yes
 # No socket of the system is there: name service, D-Bus, containers. They would
 # do for it what the firewall refuses.
 TemporaryFileSystem=/run:ro
+# But the folder of its own, as clients read it from outside.
+BindPaths=/run/debug-sandbox-service
 # No network, beside the firewall. This also closes sockets of the system that have
 # no file, which neither the firewall nor the line above does.
 PrivateNetwork=yes

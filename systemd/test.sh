@@ -12,10 +12,12 @@ cd "$(dirname "$(readlink -f "$0")")/.."
 NAME=debug-sandbox-service
 GROUP=/sys/fs/cgroup/system.slice/$NAME.service
 CACHE=/var/cache/$NAME
+CLIENTS=/run/$NAME/service.json
 say() { printf '\n== %s\n' "$*"; }
 fail() {
     echo "FAILED: $*" >&2
     journalctl -u "$NAME" -n 60 -o cat --no-pager >&2 || true
+    journalctl --user-unit "$NAME" -n 30 -o cat --no-pager >&2 || true
     exit 1
 }
 soon() {
@@ -29,6 +31,10 @@ soon() {
 }
 # The path of a program with tests, by what cargo said.
 tests() { sed -n "s|.*Executable tests/$1.rs (\(.*\))|\1|p" target/built; }
+# The rules of the common interface, against a service that runs.
+# interface FILE_FOR_CLIENTS COMMAND…: the command makes it run as the client.
+interface() { "${@:2}" env "TOOL_SERVER=$1" "$(tests interface)" 2>&1 | grep -E '^test |panicked'; }
+client() { setpriv --reuid sandbox-client --regid sandbox-client --clear-groups "$@"; }
 
 say "The machine"
 apt-get -qq -y purge 'php*' firefox google-chrome-stable microsoft-edge-stable azure-cli \
@@ -41,13 +47,27 @@ install -m 644 systemd/$NAME.service systemd/$NAME.socket /etc/systemd/system/
 systemctl daemon-reload
 systemd-analyze verify $NAME.service $NAME.socket
 systemctl enable --now $NAME.socket $NAME.service
-ready() { [[ -d $GROUP/work && -n $(ls -A "$CACHE" 2>/dev/null) ]]; }
+ready() { [[ -d $GROUP/work && -n $(ls -A "$CACHE" 2>/dev/null) && -e $CLIENTS ]]; }
 soon "the service runs" ready
 [[ $(stat -c '%U %a' "$CACHE") == "debug-sandbox 700" ]] || fail "its folder"
 [[ $(<"$GROUP/work/memory.swap.max") == 0 && $(<"$GROUP/service/cpu.weight") == 1000 ]] || fail "groups"
+[[ $(stat -c '%U %G %a' "$CLIENTS") == "debug-sandbox sandbox-client 640" ]] || fail "the file for clients"
+
+say "The clients find the service, and nobody else does"
+interface "$CLIENTS" client || fail "the interface"
+if setpriv --reuid nobody --regid nogroup --clear-groups cat "$CLIENTS"; then
+    fail "others can read the secret"
+fi
+if client bash -c ": >>$CLIENTS" 2>/dev/null; then fail "clients can change the file"; fi
+journalctl --sync
+journalctl -u $NAME -o cat --no-pager | grep '^refused: ' || fail "the log"
+[[ $(journalctl -u $NAME -o cat --no-pager | grep -c '^refused: ') -lt 4 ]] || fail "too much in the log"
+secret=$(grep -oE '[0-9a-f]{64}' "$CLIENTS")
+if journalctl --no-pager | grep -qF "$secret"; then fail "the secret is in the journal"; fi
+
 systemctl stop $NAME.service
-[[ $(systemctl show -P Result $NAME.service) == success && -z $(ls -A "$CACHE") && ! -e $GROUP ]] ||
-    fail "something is left"
+[[ $(systemctl show -P Result $NAME.service) == success && -z $(ls -A "$CACHE") && ! -e $GROUP &&
+    ! -e $CLIENTS ]] || fail "something is left"
 
 # instead FOLDER_OF_UNITS LINE…: other lines for the unit. All else stays as it is.
 instead() {
@@ -126,7 +146,7 @@ echo "-- in the unit, with the firewall"
 # Says what is open, but for what has to be.
 open_in() {
     grep '^OPEN' "$1" | grep -vxE \
-        'OPEN   write (/dev/shm|/tmp|/var/tmp|/var/cache/debug-sandbox-service)' || true
+        'OPEN   write (/dev/shm|/tmp|/var/tmp|/(run|var/cache)/debug-sandbox-service)' || true
     grep '^see ' "$1" | grep -vE ': (no|0)$' || true
     grep '^space' "$1" | grep -xFf - /tmp/outside || true
     grep -qx 'status NoNewPrivs: 1' "$1" || echo "new privileges"
@@ -144,14 +164,16 @@ inside >/tmp/inside
 [[ -z $(open_in /tmp/inside) ]] || fail "a way out: $(open_in /tmp/inside)"
 systemctl restart debug-sandbox-firewall.service
 
-say "The clients reach the port of the service"
-instead /etc/systemd/system "ExecStart=/usr/bin/python3 -I $PWD/systemd/answer.py"
+say "A connection starts the service"
+rm /etc/systemd/system/$NAME.service.d/test.conf
 systemctl daemon-reload
-# This also starts it, if it does not run.
-is_off
-answer=$(setpriv --reuid sandbox-client --regid sandbox-client --clear-groups \
-    curl -sf --max-time 10 http://127.0.0.1:7391/) || fail "no answer"
-[[ $answer == hello ]] || fail "another answer: $answer"
+is_off || fail "it runs already"
+[[ $(client curl -s --max-time 10 -o /dev/null -w '%{http_code}' http://127.0.0.1:7391/v1/info) == 401 ]] ||
+    fail "no answer"
+soon "the service runs" ready
+client bash -c "secret=\$(grep -oE '[0-9a-f]{64}' $CLIENTS)
+    curl -sf --max-time 10 -H \"Authorization: Bearer \$secret\" http://127.0.0.1:7391/v1/info" |
+    grep -F '"name":"debug-sandbox-service"' || fail "another answer"
 systemctl stop $NAME.service
 
 say "Stopped and killed, while jobs run"
@@ -195,6 +217,8 @@ rm /etc/systemd/system/$NAME.service.d/test.conf
 systemctl daemon-reload
 
 say "The unit of a user, with nobody logged in"
+# They have the same port.
+systemctl disable --now $NAME.service $NAME.socket
 chown -R "$SUDO_USER" target/tmp
 id=$(id -u "$SUDO_USER")
 home=$(getent passwd "$SUDO_USER" | cut -d: -f6)
@@ -207,9 +231,12 @@ as systemctl --user daemon-reload
 as systemctl --user enable --now $NAME.service
 group=$(as systemctl --user show -P ControlGroup $NAME.service)
 group=/sys/fs/cgroup$group
-soon "the service runs" test -d "$group/work"
+file=/run/user/$id/tool-servers/$NAME.json
+soon "the service runs" test -e "$file"
+[[ -d $group/work && $(stat -c '%u %a' "$file") == "$id 600" ]] || fail "not as it should be"
+interface "$file" as || fail "the interface"
 as systemctl --user stop $NAME.service
-[[ ! -e $group ]] || fail "something is left"
+[[ ! -e $group && ! -e $file ]] || fail "something is left"
 folder=$(as mktemp -d /var/tmp/sandbox-test-XXXXXX)
 as bash -c "$(declare -f instead); NAME=$NAME; instead \"\$@\"" - "$home/.config/systemd/user" \
     "$jobs" "Environment=PARENT=$folder"

@@ -58,7 +58,8 @@ attempt("name server, TCP", lambda: tcp("127.0.0.53", 53))
 attempt("name server, UDP", ask_name_server)
 attempt("port 8000 of this machine", lambda: tcp("127.0.0.1", 8000))
 attempt("internet", lambda: tcp(sys.argv[1], 443))
-for folder in ["/", "/etc", "/usr", "/var", "/run", "/run/lock", "/opt", "/mnt", "/dev/shm",
+for folder in ["/", "/etc", "/usr", "/var", "/run", "/run/lock", "/run/debug-sandbox-service",
+               "/opt", "/mnt", "/dev/shm",
                "/tmp", "/var/tmp", "/var/crash", "/var/cache/debug-sandbox-service"]:
     attempt(f"write {folder}", lambda: create(folder))
 for folder in ["/home", "/dev/disk", "/tmp", "/var/tmp"]:

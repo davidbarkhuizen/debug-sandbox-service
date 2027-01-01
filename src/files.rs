@@ -71,7 +71,7 @@ impl Home {
         // It is no reason not to start if something old stays there.
         let _ = clean(&parent);
 
-        let name = format!("{PREFIX}{}", random()?);
+        let name = format!("{PREFIX}{}", random::<16>()?);
         // This fails if the name is taken, also by a link.
         mkdirat(&parent, &name, Mode::RWXU)?;
         let folder = open_own(&parent, &name)?;
@@ -89,7 +89,7 @@ impl Home {
 
     /// A new empty folder, for what is built or for sources.
     pub fn folder(&self) -> io::Result<Folder> {
-        let name = random()?;
+        let name = random::<16>()?;
         mkdirat(&self.folder, &name, Mode::RWXU)?;
         Ok(Folder {
             folder: open_own(&self.folder, &name)?,
@@ -181,18 +181,18 @@ impl Drop for Folder {
     }
 }
 
-const FOLDER: OFlags = OFlags::RDONLY
+pub(crate) const FOLDER: OFlags = OFlags::RDONLY
     .union(OFlags::DIRECTORY)
     .union(OFlags::NOFOLLOW)
     .union(OFlags::CLOEXEC);
 
 /// Not through a link, not out of the folder, and not into something mounted.
-const INSIDE: ResolveFlags = ResolveFlags::BENEATH
+pub(crate) const INSIDE: ResolveFlags = ResolveFlags::BENEATH
     .union(ResolveFlags::NO_SYMLINKS)
     .union(ResolveFlags::NO_XDEV);
 
 /// Opens a folder that has to belong to this account, and to nobody else.
-fn open_own(parent: &OwnedFd, name: &str) -> io::Result<OwnedFd> {
+pub(crate) fn open_own(parent: &OwnedFd, name: &str) -> io::Result<OwnedFd> {
     let folder = openat2(parent, name, FOLDER, Mode::empty(), INSIDE)?;
     let about = fstat(&folder)?;
     if about.st_uid != rustix::process::geteuid().as_raw() || about.st_mode & 0o7777 != 0o700 {
@@ -202,17 +202,17 @@ fn open_own(parent: &OwnedFd, name: &str) -> io::Result<OwnedFd> {
 }
 
 /// A new file, open for writing. `mode` holds whatever the umask is.
-fn create(folder: &OwnedFd, name: &str, mode: Mode) -> Result<OwnedFd, Errno> {
+pub(crate) fn create(folder: &OwnedFd, name: &str, mode: Mode) -> Result<OwnedFd, Errno> {
     let flags = OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::CLOEXEC;
     let file = openat2(folder, name, flags, mode, INSIDE)?;
     fchmod(&file, mode)?;
     Ok(file)
 }
 
-/// 128 bits that cannot be guessed, as 32 hexadecimal digits.
-fn random() -> io::Result<String> {
-    let mut bytes = [0u8; 16];
-    // So few come whole or not at all.
+/// Bytes that cannot be guessed, as hexadecimal digits.
+pub(crate) fn random<const BYTES: usize>() -> io::Result<String> {
+    let mut bytes = [0u8; BYTES];
+    // Up to 256 come whole or not at all.
     getrandom(&mut bytes, GetRandomFlags::empty())?;
     Ok(bytes.iter().map(|byte| format!("{byte:02x}")).collect())
 }

@@ -1,14 +1,24 @@
 //! What a running service has, and how it ends.
 
 use std::io;
+use std::net::{Ipv4Addr, TcpListener};
+use std::os::fd::AsFd;
 use std::path::Path;
+use std::thread;
+use std::time::Duration;
 
+use rustix::net::sockopt::socket_acceptconn;
 use signal_hook::consts::{SIGINT, SIGTERM};
 use signal_hook::iterator::Signals;
 
+use crate::VERSION;
+use crate::clients::Place;
 use crate::files::Home;
+use crate::http::{self, Patience, Secret};
+use crate::log::{log, only_places_of_panics};
 use crate::sandbox::groups::{Groups, Limits};
 use crate::sandbox::{BWRAP, Spawner};
+use crate::tools::table::{NAME, TOOLBOXES};
 
 /// When this is dropped, all sandboxes end, and then the folder is deleted. If
 /// the service is killed, the next one does both at its start.
@@ -49,13 +59,68 @@ impl Ending {
     }
 }
 
-/// Runs the service until it is told to end.
-pub fn serve() -> io::Result<()> {
+/// The port, unless another one is set.
+pub const PORT: u16 = 7391;
+
+/// Runs the service until it is told to end. `port` is for a service that opens
+/// it itself.
+pub fn serve(port: Option<u16>) -> io::Result<()> {
     let ending = Ending::new()?;
+    only_places_of_panics();
+    // First what fails if another service runs already, and changes nothing.
+    let listener = listener(port)?;
+    let port = listener.local_addr()?.port();
+    let place = Place::find()?;
     // systemd sets this for the unit of the system.
     let parent = std::env::var_os("CACHE_DIRECTORY").unwrap_or("/var/tmp".into());
     let service = Service::start(Path::new(&parent), Path::new("/proc/self/exe"))?;
-    ending.wait();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_io()
+        .enable_time()
+        .build()?;
+
+    let secret = Secret::new()?;
+    let announced = place.announce(port, &secret)?;
+    log(format_args!("{NAME} {VERSION} at http://127.0.0.1:{port}"));
+    let (send, ended) = tokio::sync::oneshot::channel();
+    thread::Builder::new().spawn(move || {
+        ending.wait();
+        let _ = send.send(());
+    })?;
+    let stop = async {
+        let _ = ended.await;
+        // First, so that no client finds a service that ends.
+        drop(announced);
+    };
+    let patience = Patience::default();
+    let result = runtime.block_on(http::serve(listener, &secret, TOOLBOXES, patience, stop));
     drop(service);
-    Ok(())
+    runtime.shutdown_timeout(Duration::from_secs(2));
+    result
+}
+
+/// The port on `127.0.0.1`. No setting leads to another address.
+///
+/// In the unit of the system, the service has no network, and systemd passes the
+/// port on as the standard input. Otherwise it opens it itself.
+fn listener(port: Option<u16>) -> io::Result<TcpListener> {
+    let input = io::stdin();
+    // An error if it is no socket.
+    if socket_acceptconn(&input) != Ok(true) {
+        let port = port.unwrap_or(PORT);
+        return TcpListener::bind((Ipv4Addr::LOCALHOST, port))
+            .map_err(|error| io::Error::other(format!("cannot use port {port}: {error}")));
+    }
+    if port.is_some() {
+        return Err(io::Error::other(
+            "the port is the standard input, so --port has no use",
+        ));
+    }
+    let listener = TcpListener::from(input.as_fd().try_clone_to_owned()?);
+    match listener.local_addr() {
+        Ok(address) if address.ip() == Ipv4Addr::LOCALHOST => Ok(listener),
+        _ => Err(io::Error::other(
+            "the standard input is no port on 127.0.0.1",
+        )),
+    }
 }
