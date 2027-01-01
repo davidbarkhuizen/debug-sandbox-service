@@ -1,0 +1,70 @@
+#!/bin/bash
+# Tries the setup. ONLY for a machine that is thrown away afterwards, as in CI.
+set -euxo pipefail
+cd "$(dirname "$0")"
+[[ ${CI:-} == true ]] || {
+    echo "test: only in CI" >&2
+    exit 2
+}
+
+# Nothing is changed if something is wrong.
+for wrong in "" "--clients nonsense --yes" "--clients 10.99.0.1/24 --yes" "--what"; do
+    # shellcheck disable=SC2086
+    if ./setup.sh $wrong; then exit 1; fi
+done
+if ./setup.sh --clients 10.99.0.2 </dev/null; then exit 1; fi
+if getent passwd debug-sandbox; then exit 1; fi
+if ./check.sh; then exit 1; fi
+
+./setup.sh --clients 10.99.0.2 --clients fd99::2 --yes
+# Again, with the same result.
+cp /etc/debug-sandbox/firewall.nft /tmp/first.nft
+./setup.sh --clients 10.99.0.2 --clients fd99::2 --yes
+cmp /tmp/first.nft /etc/debug-sandbox/firewall.nft
+[[ $(nft list tables | grep -c debug_sandbox) == 1 ]]
+
+# A second machine, by a cable, with an address that may come in and one that may not.
+ip netns add other
+ip link add cable type veth peer name end netns other
+ip addr add 10.99.0.1/24 dev cable
+ip addr add fd99::1/64 dev cable nodad
+ip link set cable up
+ip -n other addr add 10.99.0.2/24 dev end
+ip -n other addr add 10.99.0.3/24 dev end
+ip -n other addr add fd99::2/64 dev end nodad
+ip -n other addr add fd99::3/64 dev end nodad
+ip -n other link set end up
+python3 -m http.server 8000 --bind :: >/dev/null 2>&1 &
+trap 'kill %1' EXIT
+reach() {
+    ip netns exec other python3 -I -c 'import socket, sys
+socket.create_connection((sys.argv[2], int(sys.argv[3])), 2, (sys.argv[1], 0))' "$@"
+}
+for _ in {1..20}; do
+    if (exec 3<>/dev/tcp/127.0.0.1/8000) 2>/dev/null; then break; fi
+    sleep 0.5
+done
+reach 10.99.0.2 10.99.0.1 22
+reach fd99::2 fd99::1 22
+if reach 10.99.0.3 10.99.0.1 22; then exit 1; fi
+if reach fd99::3 fd99::1 22; then exit 1; fi
+if reach 10.99.0.2 10.99.0.1 8000; then exit 1; fi
+# The same port is open without the firewall, so the test above means something.
+systemctl stop debug-sandbox-firewall.service
+nft delete table inet debug_sandbox
+reach 10.99.0.3 10.99.0.1 8000
+if ./check.sh; then exit 1; fi
+systemctl start debug-sandbox-firewall.service
+./check.sh
+
+# The account of the clients reaches the service's port, and no other one.
+python3 -m http.server 7391 --bind 127.0.0.1 >/dev/null 2>&1 &
+trap 'kill %1 %2' EXIT
+as() { setpriv --reuid "$1" --regid "$1" --clear-groups timeout 3 bash -c "exec 3<>/dev/tcp/127.0.0.1/$2"; }
+for _ in {1..20}; do
+    if as sandbox-client 7391 2>/dev/null; then break; fi
+    sleep 0.5
+done
+as sandbox-client 7391
+if as sandbox-client 8000; then exit 1; fi
+if as debug-sandbox 7391; then exit 1; fi
