@@ -123,8 +123,17 @@ fn hostile_source_is_a_problem_and_no_more() {
     let found = dialog.check(json!({}));
     let all = problems(&found);
     assert!(all.len() == 4 && found["ok"] == false, "{found}");
-    assert!(all.iter().all(|(place, _)| place.ends_with("error")));
-    assert!(all[1].1.contains("nested too deeply"), "{found}");
+    for (path, part) in [
+        ("brackets.py", "nested"),
+        ("zero.py", "null bytes"),
+        // How much Python takes depends on the machine. If it can compile one of
+        // these, pyflakes cannot read it, and that is a warning.
+        ("minus.py", "nested too deeply"),
+        ("names.py", "nested too deeply"),
+    ] {
+        let is_there = |one: &(String, &str)| one.0.starts_with(path) && one.1.contains(part);
+        assert!(all.iter().any(is_there), "{path}: {found}");
+    }
 
     // Many problems, long names, and an error after all of them.
     dialog.write("brackets.py", "#");
