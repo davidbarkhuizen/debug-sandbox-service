@@ -9,7 +9,7 @@ CLIENT=sandbox-client
 PORT=7391
 FOLDER=/etc/debug-sandbox
 PACKAGES=(bubblewrap binutils gcc libc6-dev gdb strace nasm openssh-server nftables python3
-    iproute2 unattended-upgrades)
+    python3-pytest python3-pyflakes iproute2 unattended-upgrades)
 
 usage() {
     cat <<EOF
@@ -119,7 +119,8 @@ fi
 say "Packages"
 export DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=a
 apt-get -qq update
-apt-get -qq -y upgrade
+# Each new Linux is a package with another name. Without the option, apt keeps it back.
+apt-get -qq -y upgrade --with-new-pkgs
 apt-get -qq -y install "${PACKAGES[@]}"
 # An update of systemd starts it anew, and it does not answer for a moment.
 for try in {1..30}; do

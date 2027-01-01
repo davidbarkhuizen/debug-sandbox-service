@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 
 use common::{PATIENCE, Place, Tried, all_together, text};
 use debug_sandbox_service::sandbox::groups::{Groups, Limits};
-use debug_sandbox_service::sandbox::{Build, Ended, Error, KEPT, LARGEST, Limit, Outcome};
+use debug_sandbox_service::sandbox::{Build, Ended, Error, KEPT, Kind, LARGEST, Limit, Outcome};
 
 const SECOND: Duration = Duration::from_secs(1);
 
@@ -127,7 +127,7 @@ fn folders_in_memory_count() {
         let flood = |megabytes| {
             let mut order = place.order("/work/hostile", &["flood", folder]);
             order.limits = limits(megabytes);
-            order.build = Some(Build {
+            order.kind = Kind::Build(Build {
                 source: source.path().to_owned(),
                 output: "result".into(),
             });

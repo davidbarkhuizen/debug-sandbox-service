@@ -21,7 +21,7 @@ use crate::http::{self, Patience, Secret};
 use crate::log::{log, only_places_of_panics};
 use crate::problems::{Machine, Problems, is_installed};
 use crate::sandbox::groups::{self, Groups};
-use crate::sandbox::{BWRAP, Ended, Order, Spawner};
+use crate::sandbox::{BWRAP, Ended, Kind, Order, Spawner};
 use crate::tools::table::{NAME, TOOLBOXES};
 
 /// When this is dropped, all sandboxes end, and then the folder is deleted. If
@@ -105,7 +105,12 @@ pub fn serve(port: Option<u16>) -> io::Result<()> {
         drop(announced);
     };
     let patience = Patience::default();
-    let contexts = Contexts::new(service.home.clone(), Limits::default(), Clock::default());
+    let contexts = Contexts::new(
+        service.home.clone(),
+        Arc::downgrade(&service.spawner),
+        Limits::default(),
+        Clock::default(),
+    );
     let serving = http::serve(
         listener, &secret, TOOLBOXES, contexts, problems, patience, stop,
     );
@@ -135,7 +140,7 @@ fn try_sandbox(spawner: &Spawner, home: &Home) -> Result<(), String> {
         arguments: Vec::new(),
         environment: Vec::new(),
         limits: groups::Limits::ONE,
-        build: None,
+        kind: Kind::Program,
     };
     let sandbox = spawner.start(order).map_err(|error| error.to_string())?;
     match sandbox.run(b"", Duration::from_secs(10)) {

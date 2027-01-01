@@ -7,13 +7,14 @@ mod bwrap;
 mod channel;
 mod filter;
 pub mod groups;
+mod left;
 mod spawn;
 pub mod starter;
 
 use std::ffi::OsString;
 use std::fs::File;
 use std::io::{self, PipeReader, PipeWriter, Read, Write};
-use std::os::fd::OwnedFd;
+use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::path::PathBuf;
 use std::process::Child;
 use std::sync::mpsc::Sender;
@@ -22,9 +23,12 @@ use std::time::{Duration, Instant};
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use rustix::fs::{OFlags, fcntl_setfl};
 
+use crate::stop::Stop;
+
 pub use channel::{LARGEST, NoFile, Reason};
-use channel::{Received, Report, receive_report};
+use channel::{Received, Report, receive_report, send_abort};
 use groups::{Group, Limits};
+pub use left::{LISTED, Left};
 use spawn::Message;
 pub use spawn::Spawner;
 
@@ -41,11 +45,14 @@ const REST: Duration = Duration::from_secs(2);
 /// starts programs goes on trying.
 const END: Duration = Duration::from_secs(2);
 
+/// How long a program of [`Kind::Tree`] has after `SIGABRT`.
+const ASKED: Duration = Duration::from_secs(1);
+
 /// What is to run in a sandbox of its own.
 #[derive(Debug, Clone)]
 pub struct Order {
-    /// The folder that the program sees as `/work`, read only. Its path can be
-    /// read inside, so it must not have the name of a user.
+    /// The folder that the program sees as `/work`. Nothing inside can change it.
+    /// Its path can be read inside, so it must not have the name of a user.
     pub work: PathBuf,
     /// The path of the program inside, such as `/work/seven`.
     pub program: OsString,
@@ -55,8 +62,20 @@ pub struct Order {
     pub environment: Vec<(OsString, OsString)>,
     /// For all processes of the sandbox together.
     pub limits: Limits,
-    /// For a program that builds.
-    pub build: Option<Build>,
+    pub kind: Kind,
+}
+
+/// What is different for some programs.
+#[derive(Debug, Clone)]
+pub enum Kind {
+    /// It starts in `/tmp`, and `/work` is read only.
+    Program,
+    /// As [`Kind::Program`], and it builds a file.
+    Build(Build),
+    /// `/work` is a tree of files. The program starts there and can write there,
+    /// in memory: what it wrote is gone afterwards, but for a list of it. If its
+    /// time is over, it gets `SIGABRT`, and [`ASKED`] to say where it is.
+    Tree,
 }
 
 /// What a program that builds has besides.
@@ -83,6 +102,8 @@ pub enum Error {
     Refused(String),
     /// The thread that starts programs is gone.
     Ended,
+    /// By [`Stop`]. All that ran is gone, or is being ended.
+    Stopped,
     Failed(io::Error),
 }
 
@@ -93,6 +114,7 @@ impl std::fmt::Display for Error {
             Error::Invalid => f.write_str("this cannot be passed to a program"),
             Error::Refused(message) => write!(f, "the sandbox does not work: {message}"),
             Error::Ended => f.write_str("the service is ending"),
+            Error::Stopped => f.write_str("it was stopped"),
             Error::Failed(error) => write!(f, "the sandbox could not be started: {error}"),
         }
     }
@@ -151,6 +173,9 @@ pub struct Outcome {
     /// What was built. `None` if nothing was wanted, or if the program did not
     /// end with 0.
     pub file: Option<Result<Vec<u8>, NoFile>>,
+    /// The first files of a [`Kind::Tree`] that are new or changed, and how many
+    /// there are. Nothing is known if the program did not end by itself.
+    pub left: (Vec<Left>, u64),
     pub duration: Duration,
 }
 
@@ -169,7 +194,7 @@ pub struct Sandbox {
     /// What `bwrap` and the starter say. A program can write there too.
     messages: PipeReader,
     files: Option<Files>,
-    wants_file: bool,
+    kind: Kind,
     /// Only the starter writes here.
     file: PipeReader,
 }
@@ -177,27 +202,59 @@ pub struct Sandbox {
 impl Sandbox {
     /// Gives the program its input, waits for its end, and ends all else that
     /// runs inside.
-    pub fn run(mut self, input: &[u8], time: Duration) -> Result<Outcome, Error> {
+    pub fn run(self, input: &[u8], time: Duration) -> Result<Outcome, Error> {
+        self.run_unless(None, input, time)
+    }
+
+    /// The same, but all ends at once if it has to `stop`.
+    pub fn run_unless(
+        mut self,
+        stop: Option<&Stop>,
+        input: &[u8],
+        time: Duration,
+    ) -> Result<Outcome, Error> {
         let start = Instant::now();
         let files = self.take_files().ok_or(Error::Invalid)?;
         let file = self.file.try_clone().map_err(Error::Failed)?;
         let mut pipes = Pipes::new(files, file, input).map_err(Error::Failed)?;
         let mut file = None;
         let mut here = false;
+        // Whether the starter should ask the program where it is, and whether it did.
+        let (mut asks, mut asked) = (false, false);
         let (ended, duration) = loop {
-            let Some(left) = time.checked_sub(start.elapsed()) else {
+            let all = if asks { time + ASKED } else { time };
+            let Some(left) = all.checked_sub(start.elapsed()) else {
+                if matches!(self.kind, Kind::Tree) && here && !asks {
+                    asks = true;
+                    // If that is not possible, there is nothing to wait for.
+                    if send_abort(&self.channel).is_ok() {
+                        continue;
+                    }
+                }
                 break (Ended::Timeout, None);
             };
-            pipes
-                .wait(Some(&self.channel), left)
-                .map_err(Error::Failed)?;
+            let mut others = vec![self.channel.as_fd()];
+            others.extend(stop.map(AsFd::as_fd));
+            pipes.wait(&others, left).map_err(Error::Failed)?;
+            if stop.is_some_and(Stop::is_asked) {
+                let _ = self.end();
+                return Err(Error::Stopped);
+            }
             match receive_report(&self.channel) {
                 // If there is a report, the program ended by itself before that.
+                Received::Nothing if pipes.is_cut() && asks => {
+                    break (Ended::Timeout, None);
+                }
                 Received::Nothing if pipes.is_cut() => {
                     break (Ended::Limit(Limit::Output), None);
                 }
                 Received::Nothing => {}
                 Received::Report(Report::Here) if !here => here = true,
+                Received::Report(Report::Asked) if asks && !asked => asked = true,
+                // One that had ended before that keeps its own end.
+                Received::Report(Report::Exit(..) | Report::Signal(..)) if asked => {
+                    break (Ended::Timeout, None);
+                }
                 Received::Report(Report::Exit(code, time)) if here => {
                     break (Ended::Exit(code), Some(time));
                 }
@@ -238,7 +295,7 @@ impl Sandbox {
         while let Some(left) = REST.checked_sub(rest.elapsed())
             && !pipes.are_over()
         {
-            pipes.wait(None, left).map_err(Error::Failed)?;
+            pipes.wait(&[], left).map_err(Error::Failed)?;
         }
         let cut = pipes.is_cut();
         let file = match file {
@@ -246,12 +303,18 @@ impl Sandbox {
                 Some(Ok(pipes.file.kept))
             }
             Some(Err(reason)) => Some(Err(reason)),
-            None if !self.wants_file || ended != Ended::Exit(0) => None,
+            None if !matches!(self.kind, Kind::Build(_)) || ended != Ended::Exit(0) => None,
             // The starter said something that is not so.
             _ => {
                 ended = Ended::StarterLost;
                 None
             }
+        };
+        let (file, left) = match (&self.kind, file) {
+            (Kind::Tree, Some(Ok(list))) => (None, left::read(&list)),
+            (Kind::Tree, _) => (None, (Vec::new(), 0)),
+            // A file counts only beside the end that it belongs to.
+            (_, file) => (file.filter(|_| ended == Ended::Exit(0)), (Vec::new(), 0)),
         };
         let reached = [
             (memory, Limit::Memory),
@@ -263,8 +326,8 @@ impl Sandbox {
         .map(|(_, limit)| limit)
         .collect();
         Ok(Outcome {
-            // A file counts only beside the end that it belongs to.
-            file: file.filter(|_| ended == Ended::Exit(0)),
+            file,
+            left,
             ended,
             reached,
             output: pipes.output.kept,
@@ -380,11 +443,11 @@ impl<'a> Pipes<'a> {
     }
 
     /// Waits until something can be done, and does it. Also ends if there is
-    /// something on the channel.
-    fn wait(&mut self, channel: Option<&OwnedFd>, time: Duration) -> io::Result<()> {
-        let mut files = Vec::with_capacity(5);
-        if let Some(channel) = channel {
-            files.push(PollFd::new(channel, PollFlags::IN));
+    /// something to read from one of the `others`.
+    fn wait(&mut self, others: &[BorrowedFd], time: Duration) -> io::Result<()> {
+        let mut files = Vec::with_capacity(6);
+        for other in others {
+            files.push(PollFd::new(other, PollFlags::IN));
         }
         for kept in [&self.output, &self.errors, &self.file] {
             if let Some(from) = &kept.from {

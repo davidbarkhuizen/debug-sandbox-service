@@ -8,6 +8,7 @@ use super::python::PYTHON;
 use crate::VERSION;
 use crate::errors::Error;
 use crate::files::Folder;
+use crate::sandbox::Spawner;
 use crate::stop::Stop;
 
 /// The version of the common interface.
@@ -45,6 +46,10 @@ pub struct Work<'a> {
     pub arguments: Arguments<'a>,
     /// The program of the context: the files that its programs see.
     pub folder: &'a mut Folder,
+    /// How many calls ago its files were put or written. `None` if never.
+    pub put: &'a mut Option<u32>,
+    /// Where programs run. `None` if there can be no sandbox.
+    pub spawner: Option<&'a Spawner>,
     /// A tool has to end soon after it was asked to stop. Its answer does not
     /// count then.
     pub stop: &'a Stop,

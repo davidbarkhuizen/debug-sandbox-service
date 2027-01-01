@@ -1,6 +1,6 @@
 # The units of systemd
 
-Two ways to run the service. **It has no tools yet.** Clients find it and can ask what it has, and that is nothing.
+Two ways to run the service. It has [the first tools for Python](python.md).
 
 | | For | File |
 |---|---|---|
@@ -59,6 +59,7 @@ Clients such as yoke find it by `$XDG_RUNTIME_DIR/tool-servers/debug-sandbox-ser
 `systemd/test.sh` runs in CI, on a virtual machine that is thrown away. It installs both units and then:
 
 - runs the tests of the limits and of the sandbox **in the unit of the system,** with all its settings
+- **runs a Python program** as the account of the clients: it fails, is repaired, and runs again
 - **tries the common interface** (`tests/interface.rs`) against both units as they run, and as the account of the clients. Another account cannot read the secret
 - stops the service, and kills it, while jobs run: no process, no group and no folder is left
 - takes the firewall away: the service stops, and does not start

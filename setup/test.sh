@@ -30,11 +30,49 @@ if getent passwd debug-sandbox; then exit 1; fi
 if ./check.sh; then exit 1; fi
 
 ./setup.sh --clients 10.99.0.2 --clients fd99::2 --yes
-# Again, with the same result.
+# Again, with the same result. And on a machine that was set up before Python was needed.
 cp /etc/debug-sandbox/firewall.nft /tmp/first.nft
+apt-get -qq -y purge python3-pytest python3-pyflakes >/dev/null
+if ./check.sh; then exit 1; fi
 ./setup.sh --clients 10.99.0.2 --clients fd99::2 --yes
 cmp /tmp/first.nft /etc/debug-sandbox/firewall.nft
 [[ $(nft list tables | grep -c debug_sandbox) == 1 ]]
+
+# A new Linux, of made-up packages in a folder: none is downloaded, and nothing starts it. It is a
+# package with another name, which the one that is installed needs in its next version.
+new=linux-image-9999.0.0-1-$(uname -r | sed 's/.*-//')
+mkdir -p /srv/packages
+package() { # NAME VERSION [NEEDS]
+    local root=/tmp/package file=$1_$2.deb
+    rm -rf /tmp/package
+    mkdir -p $root/DEBIAN
+    printf '%s\n' "Package: $1" "Version: $2" "Architecture: amd64" \
+        "Maintainer: Nobody <nobody@example.com>" ${3:+"Depends: $3"} "Description: for a test" \
+        >$root/DEBIAN/control
+    dpkg-deb --build $root "/srv/packages/$file"
+    {
+        cat $root/DEBIAN/control
+        printf '%s\n' "Filename: ./$file" "Size: $(stat -c %s "/srv/packages/$file")" \
+            "SHA256: $(sha256sum "/srv/packages/$file" | cut -d' ' -f1)" ""
+    } >>/srv/packages/Packages
+}
+package linux-image-trial 1
+dpkg -i /srv/packages/linux-image-trial_1.deb
+./check.sh | tee /tmp/before
+if grep -E 'linux-image-trial|9999' /tmp/before; then exit 1; fi
+package linux-image-trial 2 "$new"
+package "$new" 1
+echo 'deb [trusted=yes] file:/srv/packages ./' >/etc/apt/sources.list.d/trial.list
+apt-get -qq update
+./check.sh | tee /tmp/offered
+grep 'offered and not installed: linux-image-trial 2' /tmp/offered
+grep 'its Linux is old' /tmp/offered
+./setup.sh --clients 10.99.0.2 --clients fd99::2 --yes | tee /tmp/installed
+if grep 'offered and not installed: linux-image-trial' /tmp/installed; then exit 1; fi
+grep "the newer ${new#linux-image-} is installed. Restart" /tmp/installed
+grep 'its Linux is old' /tmp/installed
+rm /etc/apt/sources.list.d/trial.list
+dpkg --purge linux-image-trial "$new"
 
 # A second machine, by a cable, with an address that may come in and one that may not.
 ip netns add other

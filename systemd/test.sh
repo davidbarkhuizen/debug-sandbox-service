@@ -94,7 +94,7 @@ mkdir -p target/tmp
 chown -R debug-sandbox target/tmp
 # The account has no home. Some tests look for its name in the sandbox.
 install -d -o debug-sandbox "$CACHE/somebody"
-for one in limits sandbox starter refused output ending; do
+for one in limits sandbox starter refused output ending run_python; do
     # Left out is what first has to work outside the sandbox, and cannot in this unit:
     # the internet (PrivateNetwork), /home (ProtectHome), rare sockets, and sudo.
     instead /etc/systemd/system "ExecStart=$PWD/$(tests $one) --show-output \
@@ -178,6 +178,34 @@ client bash -c "secret=\$(grep -oE '[0-9a-f]{64}' $CLIENTS)
     tee target/info | grep -F '"name":"debug-sandbox-service"' || fail "another answer"
 # It has tried a sandbox in this unit, and looked at what setup.sh has set.
 grep -qF '"problems":[]' target/info || fail "problems"
+
+say "A Python program fails, is repaired, and runs"
+address=http://127.0.0.1:7391/v1
+secret=$(grep -oE '[0-9a-f]{64}' "$CLIENTS")
+context=$(printf '%032x' 1)
+requests=0
+# The secret is for this machine alone, which is thrown away.
+ask() { client curl -s --max-time 60 -H "Authorization: Bearer $secret" "$@"; }
+call() {
+    requests=$((requests + 1))
+    ask -d "{\"context\":\"$context\",\"request_id\":\"$(printf '%032x' $requests)\",\"arguments\":$2}" \
+        "$address/tools/$1" | tee target/answer
+}
+ask -X PUT "$address/contexts/$context"
+call put_python_files '{"folder":"shop","files":[{"name":"cart.py","base64":"'"$(base64 -w0 <<'EOF'
+def mean(xs):
+    return sum(xs[i] for i in range(len(xs) + 1)) / len(xs)
+EOF
+)"'"}]}'
+call write_python_file '{"path":"main.py","source_code":"from shop.cart import mean\nprint(mean([1, 2, 6]))\nopen(\"left\", \"w\")\n"}'
+call run_python '{"script_path":"main.py"}'
+grep -qF 'IndexError: list index out of range' target/answer || fail "it did not fail"
+call write_python_file '{"path":"shop/cart.py","source_code":"def mean(xs):\n    return sum(xs) / len(xs)\n"}'
+call run_python '{"script_path":"main.py"}'
+grep -qF '\"stdout\":\"3.0\\n\"' target/answer || fail "it does not run"
+call list_python_packages '{}'
+grep -qF pytest target/answer || fail "no packages"
+[[ $(ask -X DELETE -o /dev/null -w '%{http_code}' "$address/contexts/$context") == 200 ]] || fail "not ended"
 systemctl stop $NAME.service
 
 say "Stopped and killed, while jobs run"

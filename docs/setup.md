@@ -1,6 +1,6 @@
 # Setting up the machine
 
-How a clean computer becomes a machine for debug-sandbox-service. [The specification](spec.md#isolating-the-machine) says why it should be one of its own. **The service itself is being built, and has no interface yet.** This prepares all that it needs, as far as that is known.
+How a clean computer becomes a machine for debug-sandbox-service. [The specification](spec.md#isolating-the-machine) says why it should be one of its own. **The service itself is being built.** This prepares all that it needs so far.
 
 ## Before you begin
 
@@ -16,6 +16,18 @@ Ubuntu Server 26.04, with the defaults, and:
 - no further packages or snaps
 
 If the router allows it, give the computer a fixed address.
+
+**Ubuntu Desktop works too,** if it is there already. Such a machine needs no desktop while it runs the service, and each program less is one less to attack. This starts it without one, from the next start on. `graphical.target` brings it back:
+
+```
+sudo systemctl set-default multi-user.target
+```
+
+**A laptop goes to sleep,** and then nobody reaches it. This turns that off, and `unmask` turns it on again:
+
+```
+sudo systemctl mask sleep.target suspend.target hibernate.target hybrid-sleep.target
+```
 
 ## 2. Run the script
 
@@ -34,16 +46,25 @@ It says what it will change, and asks. At the end it runs the check. If that ask
 sudo setup/check.sh
 ```
 
-The last line is `This machine is ready.` Each line above it that begins with `WRONG` says what is not. `note` is only advice.
+The last line is `This machine is ready.` If it says that Linux is old, a `note` above says what to do: run the setup again, or restart. Each line above it that begins with `WRONG` says what is not. `note` is only advice.
 
 The script can be run again at any time, for example with other `--clients`. Then only the last ones count.
+
+**After a new version of this repository,** run it once more, with the same `--clients`, as the service can need further packages. Until then, the service names them in `problems`, and all else works:
+
+```
+cd debug-sandbox-service && git pull
+sudo setup/setup.sh --clients 192.168.1.0/24
+```
+
+**Further Python packages** are your choice, from Ubuntu only, such as `sudo apt install python3-numpy`. Programs see them at once. Nothing can be installed by a call.
 
 ## What it does
 
 | | Why |
 |---|---|
-| Installs updates, and `unattended-upgrades` for later ones | A mistake in Linux is the likeliest way out of the sandbox. Updates of Linux itself need a restart: `check.sh` says so |
-| Installs `bwrap`, GDB, `strace`, the assemblers, the compiler and the linker | The service uses them |
+| Installs updates, and `unattended-upgrades` for later ones | A mistake in Linux is the likeliest way out of the sandbox. Updates of Linux itself need a restart. `check.sh` says so, and also if a newer Linux is offered and not installed |
+| Installs `bwrap`, Python with pytest and pyflakes, GDB, `strace`, the assemblers, the compiler and the linker | The service uses them |
 | Makes the account `debug-sandbox`, without password, login, `sudo` and home | The service runs in it. This is what a program finds if it gets out |
 | Makes the account `sandbox-client`, without password | For connections from your computer, later. It has a shell, as the SSH server needs one to run a single fixed command |
 | Turns off `apport`, and sets `kernel.core_pattern` to a file | Otherwise each crash in the sandbox starts a program outside of it |
@@ -69,8 +90,8 @@ Keep the present connection open, and try a second one before you close it.
 
 ## Later
 
-[Installing the service and its units](units.md) can be done, but the service has no interface yet. Still to come are [the certificates for SSH](spec.md#from-another-machine-ssh-with-certificates).
+[Installing the service and its units](units.md) comes next. Still to come are [the certificates for SSH](spec.md#from-another-machine-ssh-with-certificates).
 
 ## How it is tested
 
-`setup/test.sh` runs in CI, on a virtual machine with Ubuntu 26.04 that is thrown away. It runs the setup twice, and then tries the firewall from a second network address that may come in and one that may not. **That machine is not a clean installation,** as it has many more packages. A restart is not tried there either, so `check.sh` has to be run again after one.
+`setup/test.sh` runs in CI, on a virtual machine with Ubuntu 26.04 that is thrown away. It runs the setup twice, once more with a made-up new Linux, which has to be installed and then named as waiting for a restart, and then tries the firewall from a second network address that may come in and one that may not. **That machine is not a clean installation,** as it has many more packages. A restart is not tried there either, so `check.sh` has to be run again after one.

@@ -21,9 +21,9 @@ use rustix::io::{FdFlags, fcntl_setfd};
 
 use crate::files::is_name;
 
-use super::channel::{self, Task, in_memory, send_task};
+use super::channel::{self, Task, Wanted, in_memory, send_task};
 use super::groups::Groups;
-use super::{Error, Order, Processes, Sandbox, bwrap, filter};
+use super::{Error, Kind, Order, Processes, Sandbox, bwrap, filter};
 
 /// Held while a file can be passed on. The service has one [`Spawner`], but two
 /// in one process would otherwise get the files of each other into their
@@ -205,7 +205,7 @@ impl Start {
             channel,
             messages,
             files: Some((input, output, errors)),
-            wants_file: order.build.is_some(),
+            kind: order.kind.clone(),
             file,
         })
     }
@@ -222,7 +222,7 @@ fn task(order: &Order) -> Result<Vec<u8>, Error> {
     if !order.environment.iter().all(|(name, _)| is_variable(name)) {
         return Err(Error::Invalid);
     }
-    if let Some(build) = &order.build
+    if let Kind::Build(build) = &order.kind
         && !build.output.to_str().is_some_and(is_name)
     {
         return Err(Error::Invalid);
@@ -234,7 +234,11 @@ fn task(order: &Order) -> Result<Vec<u8>, Error> {
         program: order.program.clone(),
         arguments: order.arguments.clone(),
         environment,
-        output: order.build.as_ref().map(|build| build.output.clone()),
+        wanted: match &order.kind {
+            Kind::Program => Wanted::Nothing,
+            Kind::Build(build) => Wanted::File(build.output.clone()),
+            Kind::Tree => Wanted::List,
+        },
     };
     task.to_bytes().ok_or(Error::Invalid)
 }

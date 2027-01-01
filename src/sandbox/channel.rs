@@ -51,23 +51,39 @@ pub fn in_memory(name: &str, content: &[u8]) -> io::Result<File> {
     Ok(file)
 }
 
+/// What is wanted when the program has ended.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Wanted {
+    Nothing,
+    /// The file of this name in `/out`.
+    File(OsString),
+    /// Which files of `/work` are new or changed.
+    List,
+}
+
+/// Stands for [`Wanted::List`], as it is no name of a file.
+const LIST: &str = "/";
+
 /// What the starter is to start.
 #[derive(Debug, PartialEq)]
 pub struct Task {
     pub program: OsString,
     pub arguments: Vec<OsString>,
     pub environment: Vec<(OsString, OsString)>,
-    /// The name of a file in `/out` that is wanted afterwards.
-    pub output: Option<OsString>,
+    pub wanted: Wanted,
 }
 
 impl Task {
-    /// The number of arguments, the output or nothing, the program, the
+    /// The number of arguments, what is wanted, the program, the
     /// arguments, and names and values, with a zero byte after each. `None` if one has such a byte.
     pub fn to_bytes(&self) -> Option<Vec<u8>> {
         let count = self.arguments.len().to_string();
-        let output = self.output.as_deref().unwrap_or_default();
-        let mut texts = vec![OsStr::new(&count), output, &self.program];
+        let wanted = match &self.wanted {
+            Wanted::Nothing => OsStr::new(""),
+            Wanted::File(name) => name,
+            Wanted::List => OsStr::new(LIST),
+        };
+        let mut texts = vec![OsStr::new(&count), wanted, &self.program];
         texts.extend(self.arguments.iter().map(OsString::as_os_str));
         for (name, value) in &self.environment {
             texts.extend([name.as_os_str(), value.as_os_str()]);
@@ -89,7 +105,11 @@ impl Task {
             .split(|byte| *byte == 0)
             .map(|text| OsString::from_vec(text.to_vec()));
         let count: usize = texts.next()?.to_str()?.parse().ok()?;
-        let output = texts.next().filter(|name| !name.is_empty());
+        let wanted = match texts.next()? {
+            name if name.is_empty() => Wanted::Nothing,
+            name if name == LIST => Wanted::List,
+            name => Wanted::File(name),
+        };
         let program = texts.next()?;
         let arguments: Vec<_> = texts.by_ref().take(count).collect();
         if arguments.len() != count {
@@ -103,7 +123,7 @@ impl Task {
             program,
             arguments,
             environment,
-            output,
+            wanted,
         })
     }
 }
@@ -178,10 +198,14 @@ pub enum NoFile {
 pub enum Report {
     /// The starter runs, so the sandbox works. Nothing else does yet.
     Here,
+    /// The program is still running, and gets `SIGABRT` now. So its time is over,
+    /// however it ends.
+    Asked,
     Exit(u8, Duration),
     Signal(u8, Duration),
     NotStarted(Reason),
-    /// The whole file is in the pipe, with so many bytes. Comes before `Exit`.
+    /// The whole file or list is in the pipe, with so many bytes. Comes before
+    /// the end of the program.
     File(u32),
     NoFile(NoFile),
 }
@@ -190,6 +214,7 @@ impl Report {
     fn to_text(self) -> String {
         match self {
             Report::Here => "here".into(),
+            Report::Asked => "asked".into(),
             Report::Exit(code, time) => format!("exit {code} {}", time.as_millis()),
             Report::Signal(number, time) => format!("signal {number} {}", time.as_millis()),
             Report::NotStarted(reason) => format!("not-started {reason:?}"),
@@ -204,6 +229,7 @@ impl Report {
         let time = |text: &str| Some(Duration::from_millis(text.parse::<u32>().ok()?.into()));
         Some(match words[..] {
             ["here"] => Report::Here,
+            ["asked"] => Report::Asked,
             ["exit", code, ms] => Report::Exit(code.parse().ok()?, time(ms)?),
             ["signal", number, ms] => {
                 let number = number.parse().ok()?;
@@ -272,6 +298,21 @@ pub fn receive_report(channel: impl AsFd) -> Received {
     }
 }
 
+/// What the service says to the starter while the program runs.
+const ABORT: &[u8] = b"abort";
+
+/// Asks the starter to send `SIGABRT` to the program.
+pub fn send_abort(channel: impl AsFd) -> io::Result<()> {
+    send(channel, ABORT, SendFlags::NOSIGNAL)?;
+    Ok(())
+}
+
+/// Takes one message of the service, and says whether it is that one.
+pub fn receive_abort(channel: impl AsFd) -> bool {
+    let mut text = [0; LONGEST];
+    recv(channel, &mut text, RecvFlags::DONTWAIT).is_ok_and(|(size, _)| &text[..size] == ABORT)
+}
+
 #[cfg(test)]
 mod tests {
     use std::os::fd::AsRawFd;
@@ -285,6 +326,7 @@ mod tests {
         let time = Duration::from_millis(1234);
         for report in [
             Report::Here,
+            Report::Asked,
             Report::Exit(139, time),
             Report::Signal(11, time),
             Report::NotStarted(Reason::WrongFormat),
@@ -346,7 +388,7 @@ mod tests {
             program: "/work/a b".into(),
             arguments: vec!["".into(), "$HOME '\n".into(), OsString::from_vec(vec![255])],
             environment: vec![("A".into(), "".into()), ("B".into(), "=\n".into())],
-            output: Some("seven.o".into()),
+            wanted: Wanted::File("seven.o".into()),
         };
         let bytes = task.to_bytes().expect("no zero byte");
         let (here, there) = pair().expect("a pair");
@@ -362,7 +404,7 @@ mod tests {
             program: "a".into(),
             arguments: vec!["b".into()],
             environment: vec![("C".into(), "d".into())],
-            output: None,
+            wanted: Wanted::List,
         };
         let bytes = task.to_bytes().expect("no zero byte");
         for size in 0..bytes.len() {

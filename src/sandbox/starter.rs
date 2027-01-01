@@ -6,22 +6,26 @@
 
 use std::ffi::{OsStr, OsString};
 use std::fs::File;
-use std::io::{self, Read};
+use std::io::{self, Read, Write};
+use std::os::fd::AsFd;
 use std::os::unix::fs::FileExt;
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::Path;
-use std::process::{Command, ExitCode};
+use std::process::{Child, Command, ExitCode, ExitStatus};
 use std::time::{Duration, Instant};
 
+use rustix::event::{PollFd, PollFlags, poll};
 use rustix::fs::{FileType, Mode, OFlags, fstat, open};
 use rustix::io::Errno;
 use rustix::process::{
-    DumpableBehavior, Pid, Resource, Rlimit, Signal, kill_process_group, set_dumpable_behavior,
-    setrlimit,
+    DumpableBehavior, Pid, PidfdFlags, Resource, Rlimit, Signal, kill_process_group, pidfd_open,
+    pidfd_send_signal, set_dumpable_behavior, setrlimit,
 };
 
-use super::channel::{LARGEST, NoFile, Reason, Report, receive_task, send_report};
-use super::groups;
+use super::channel::{
+    LARGEST, NoFile, Reason, Report, Wanted, receive_abort, receive_task, send_report,
+};
+use super::{groups, left};
 
 /// Goes into a control group, sets the limit for core files, and then becomes
 /// another program, which is `bwrap`. The hidden command `enter` has the path of
@@ -102,6 +106,10 @@ fn serve() -> io::Result<()> {
         .stderr(errors)
         // So that a signal to its own group does not end the starter.
         .process_group(0);
+    let before = match task.wanted {
+        Wanted::List => left::before(Path::new(left::WORK))?,
+        Wanted::Nothing | Wanted::File(_) => Default::default(),
+    };
     // If memory runs out, the program and its children go first, and not the
     // starter. They get this from it, so it holds for them from the beginning.
     order_of_end.write_all_at(b"1000", 0)?;
@@ -122,12 +130,21 @@ fn serve() -> io::Result<()> {
     let report = match started {
         Err(error) => Report::NotStarted(reason(&error)),
         Ok(mut child) => {
-            let status = child.wait()?;
+            let status = match task.wanted {
+                Wanted::List => wait(&mut child, &channel)?,
+                Wanted::Nothing | Wanted::File(_) => child.wait()?,
+            };
             let time = start.elapsed();
+            if task.wanted == Wanted::List {
+                end_all_others()?;
+                let list = left::after(Path::new(left::WORK), &before);
+                File::from(file.try_clone()?).write_all(&list)?;
+                send_report(&channel, Report::File(list.len() as u32))?;
+            }
             match (status.code(), status.signal()) {
                 // Both always fit: the kernel keeps 8 and 7 bits of them.
                 (Some(code), _) => {
-                    if let (0, Some(name)) = (code, &task.output) {
+                    if let (0, Wanted::File(name)) = (code, &task.wanted) {
                         end_all_others()?;
                         send_report(&channel, send_file(name, File::from(file))?)?;
                     }
@@ -139,6 +156,34 @@ fn serve() -> io::Result<()> {
         }
     };
     send_report(&channel, report)
+}
+
+/// Waits for the end of the program. If the service asks for it, the program gets
+/// `SIGABRT`, at which Python says where it is.
+fn wait(child: &mut Child, channel: &impl AsFd) -> io::Result<ExitStatus> {
+    let process = pidfd_open(Pid::from_child(child), PidfdFlags::empty())?;
+    let mut asked = false;
+    loop {
+        let mut files = vec![PollFd::new(&process, PollFlags::IN)];
+        if !asked {
+            files.push(PollFd::new(channel, PollFlags::IN));
+        }
+        match poll(&mut files, None) {
+            Ok(_) | Err(Errno::INTR) => {}
+            Err(error) => return Err(error.into()),
+        }
+        if !files[0].revents().is_empty() {
+            return child.wait();
+        }
+        if files.get(1).is_some_and(|file| !file.revents().is_empty()) {
+            asked = true;
+            if receive_abort(channel) {
+                send_report(channel, Report::Asked)?;
+                // It fails only if the program has just ended.
+                let _ = pidfd_send_signal(&process, Signal::ABORT);
+            }
+        }
+    }
 }
 
 /// Nothing may change the output while it is read. What a builder left behind

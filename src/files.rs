@@ -215,9 +215,8 @@ impl Folder {
             Err(error) => return Err(error.into()),
         }
         // Each file can be run, so that it is the kernel that says whether it is
-        // a program.
-        let mode = Mode::RUSR | Mode::XUSR;
-        let mut file = File::from(create(&self.folder, UNFINISHED, mode)?);
+        // a program. And a program can change its own, in the layer over them.
+        let mut file = File::from(create(&self.folder, UNFINISHED, Mode::RWXU)?);
         file.write_all(content).map_err(Error::Failed)?;
         drop(file);
 

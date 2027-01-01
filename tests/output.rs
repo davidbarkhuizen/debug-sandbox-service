@@ -7,7 +7,9 @@ use std::path::Path;
 
 use common::{PATIENCE, Place, Tried, folder, outside, text};
 use debug_sandbox_service::files::{Folder, Home};
-use debug_sandbox_service::sandbox::{Build, Ended, Error, LARGEST, Limit, NoFile, Order, Outcome};
+use debug_sandbox_service::sandbox::{
+    Build, Ended, Error, Kind, LARGEST, Limit, NoFile, Order, Outcome,
+};
 
 /// A place with sources.
 struct Workshop {
@@ -30,7 +32,7 @@ impl Workshop {
 
     fn order(&self, program: &str, arguments: &[&str]) -> Order {
         let mut order = self.place.order(program, arguments);
-        order.build = Some(Build {
+        order.kind = Kind::Build(Build {
             source: self.source.path().to_owned(),
             output: "result".into(),
         });
@@ -201,7 +203,10 @@ fn a_wanted_file_has_a_plain_name() {
         &long,
     ] {
         let mut order = shop.order("/work/hostile", &["exit", "0"]);
-        order.build.as_mut().expect("a build").output = name.into();
+        let Kind::Build(build) = &mut order.kind else {
+            panic!("a build")
+        };
+        build.output = name.into();
         let result = shop.place.spawner.start(order);
         assert!(matches!(result, Err(Error::Invalid)), "{name:?}");
     }

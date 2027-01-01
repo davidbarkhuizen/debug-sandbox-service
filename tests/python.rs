@@ -199,6 +199,22 @@ fn a_long_list_is_cut() {
     assert_eq!(last["put"].as_array().map(Vec::len), Some(32));
 }
 
+#[test]
+fn without_a_sandbox_nothing_runs() {
+    let dialog = start();
+    result(&dialog.put(json!({ "files": [file("main.py", "")] })));
+    for (tool, arguments) in [
+        ("run_python", json!({ "script_path": "main.py" })),
+        ("list_python_packages", json!({})),
+    ] {
+        assert_eq!(
+            dialog.call(tool, arguments).error(),
+            (424, "missing"),
+            "{tool}"
+        );
+    }
+}
+
 /// yoke asks its user by `runs`, and sends files by `files`.
 #[test]
 fn it_is_said_what_the_tools_do() {
@@ -211,8 +227,15 @@ fn it_is_said_what_the_tools_do() {
     let wanted = [
         json!(["put_python_files", { "returns": "private", "files": ["files"] }]),
         json!(["write_python_file", { "returns": "private" }]),
+        json!(["run_python", { "returns": "private", "runs": true }]),
+        json!(["list_python_packages", { "returns": "private" }]),
     ];
     assert_eq!(uses, wanted);
+    for tool in TOOLBOXES.iter().flat_map(|toolbox| toolbox.tools) {
+        let starts_python = tool.needs == ["python3"];
+        assert!(starts_python || tool.needs.is_empty());
+        assert_eq!(tool.job, starts_python, "{}", tool.name);
+    }
     let path = &info["tools"][1]["parameters"]["properties"]["path"];
     assert_eq!(path["type"], "string");
     assert_eq!(
