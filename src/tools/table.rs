@@ -4,6 +4,8 @@ use serde_json::{Map, Value, json};
 
 use crate::VERSION;
 use crate::errors::Error;
+use crate::files::Folder;
+use crate::stop::Stop;
 
 /// The version of the common interface.
 pub const INTERFACE: u32 = 1;
@@ -29,7 +31,18 @@ pub struct Tool {
     pub runs: bool,
     /// The longest that a call can take.
     pub seconds: u32,
-    pub call: fn(&Map<String, Value>) -> Result<Answer, Error>,
+    pub call: fn(&mut Work) -> Result<Answer, Error>,
+}
+
+/// What a call gets.
+#[derive(Debug)]
+pub struct Work<'a> {
+    pub arguments: &'a Map<String, Value>,
+    /// The files of the context.
+    pub folder: &'a mut Folder,
+    /// A tool has to end soon after it was asked to stop. Its answer does not
+    /// count then.
+    pub stop: &'a Stop,
 }
 
 /// What came of a call.
@@ -60,6 +73,7 @@ pub fn info(toolboxes: &[Toolbox], problems: &[String]) -> Value {
         "interface": INTERFACE,
         "name": NAME,
         "version": VERSION,
+        "context": true,
         "boxes": boxes.collect::<Vec<_>>(),
         "tools": tools.collect::<Vec<_>>(),
         "problems": problems,

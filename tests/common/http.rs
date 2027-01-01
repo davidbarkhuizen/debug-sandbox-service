@@ -5,9 +5,10 @@
 use std::fs;
 use std::io::{Read, Write};
 use std::net::{Ipv4Addr, TcpStream};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
-use serde_json::Value;
+use serde_json::{Value, json};
 
 #[derive(Clone, Debug)]
 pub struct Client {
@@ -94,10 +95,43 @@ impl Client {
         reply.expect("an answer")
     }
 
+    pub fn make(&self, context: &str) -> Reply {
+        let first = format!("PUT /v1/contexts/{context}");
+        self.send(&first, &self.headers(), b"").expect("an answer")
+    }
+
+    pub fn delete(&self, context: &str) -> Reply {
+        let first = format!("DELETE /v1/contexts/{context}");
+        self.send(&first, &self.headers(), b"").expect("an answer")
+    }
+
+    pub fn stop(&self, context: &str, request: &str) -> Reply {
+        let body = json!({ "request_id": request }).to_string();
+        self.post(&format!("/v1/contexts/{context}/stop"), body)
+    }
+
+    pub fn call(&self, tool: &str, context: &str, request: &str, arguments: &Value) -> Reply {
+        self.post(
+            &format!("/v1/tools/{tool}"),
+            body(context, request, arguments),
+        )
+    }
+
     pub fn post(&self, path: &str, body: impl AsRef<[u8]>) -> Reply {
         let reply = self.send(&format!("POST {path}"), &self.headers(), body.as_ref());
         reply.expect("an answer")
     }
+}
+
+/// A name that no other context or call of this program has.
+pub fn new_id() -> String {
+    static LAST: AtomicU64 = AtomicU64::new(0);
+    format!("{:032x}", LAST.fetch_add(1, Ordering::Relaxed) + 1)
+}
+
+/// The body of a call.
+pub fn body(context: &str, request: &str, arguments: &Value) -> String {
+    json!({ "arguments": arguments, "context": context, "request_id": request }).to_string()
 }
 
 /// Reads an answer up to the end of the connection.
