@@ -206,6 +206,8 @@ fn without_a_sandbox_nothing_runs() {
     for (tool, arguments) in [
         ("run_python", json!({ "script_path": "main.py" })),
         ("list_python_packages", json!({})),
+        ("check_python_code", json!({})),
+        ("run_pytest", json!({})),
     ] {
         assert_eq!(
             dialog.call(tool, arguments).error(),
@@ -227,7 +229,9 @@ fn it_is_said_what_the_tools_do() {
     let wanted = [
         json!(["put_python_files", { "returns": "private", "files": ["files"] }]),
         json!(["write_python_file", { "returns": "private" }]),
+        json!(["check_python_code", { "returns": "private" }]),
         json!(["run_python", { "returns": "private", "runs": true }]),
+        json!(["run_pytest", { "returns": "private", "runs": true }]),
         json!(["list_python_packages", { "returns": "private" }]),
     ];
     assert_eq!(uses, wanted);

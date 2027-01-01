@@ -13,7 +13,46 @@ NAME=debug-sandbox-service
 GROUP=/sys/fs/cgroup/system.slice/$NAME.service
 CACHE=/var/cache/$NAME
 CLIENTS=/run/$NAME/service.json
-say() { printf '\n== %s\n' "$*"; }
+# All processes below one.
+below() {
+    local child
+    for child in $(pgrep -P "$1"); do
+        echo "$child"
+        below "$child"
+    done
+}
+# say SECONDS WHAT: begins a part, which has so long. One that hangs says what
+# ran, and ends the test. The limit of CI would only end it.
+watch=
+say() {
+    local seconds=$1
+    shift
+    printf '\n== %s (%s)\n' "$*" "$(date +%T)"
+    if [[ $watch ]]; then kill "$watch" 2>/dev/null || true; fi
+    (
+        trap - EXIT
+        sleep "$seconds" >/dev/null 2>&1
+        {
+            echo "FAILED: not over after $seconds s: $*"
+            ps -eo pid,ppid,etimes,stat,wchan:20,args --forest | cut -c1-200 | grep -v '\]$' || true
+            echo "-- what apt and dpkg did last, and whether a download goes on"
+            tail -n 15 target/setup /var/log/dpkg.log 2>/dev/null || true
+            ls -l /var/cache/apt/archives/partial /var/lib/apt/lists/partial || true
+            sleep 10
+            ls -l /var/cache/apt/archives/partial /var/lib/apt/lists/partial || true
+        } >&2
+        mine=$BASHPID
+        # It stands still while all below it is ended, and so cannot go on with that.
+        kill -STOP $$
+        # shellcheck disable=SC2046
+        kill -KILL $(below $$ | grep -vx "$mine") 2>/dev/null
+        kill $$
+        kill -CONT $$
+    ) &
+    watch=$!
+}
+server=
+trap 'kill $watch $server 2>/dev/null || true' EXIT
 fail() {
     echo "FAILED: $*" >&2
     journalctl -u "$NAME" -n 60 -o cat --no-pager >&2 || true
@@ -36,14 +75,16 @@ tests() { sed -n "s|.*Executable tests/$1.rs (\(.*\))|\1|p" target/built; }
 interface() { "${@:2}" env "TOOL_SERVER=$1" "$(tests interface)" 2>&1 | grep -E '^test |panicked'; }
 client() { setpriv --reuid sandbox-client --regid sandbox-client --clear-groups "$@"; }
 
-say "The machine"
+say 240 "The machine"
 # The server of this source sometimes refuses a download, and nothing here needs it.
 { grep -rl packages.microsoft.com /etc/apt/sources.list.d || true; } | xargs -r rm -v
 apt-get -qq -y purge 'php*' firefox google-chrome-stable microsoft-edge-stable azure-cli \
     >/dev/null || apt-get -qq -y purge 'php*' >/dev/null
-setup/setup.sh --clients 10.99.0.2 --yes >/dev/null
+# Its parts are shown, with the time of each.
+setup/setup.sh --clients 10.99.0.2 --yes | tee target/setup | grep --line-buffered '^== ' |
+    while read -r part; do echo "$(date +%T) $part"; done
 
-say "Installing, as docs/units.md says"
+say 90 "Installing, as docs/units.md says"
 install -m 755 target/debug/$NAME /usr/local/bin/
 install -m 644 systemd/$NAME.service systemd/$NAME.socket /etc/systemd/system/
 systemctl daemon-reload
@@ -55,7 +96,7 @@ soon "the service runs" ready
 [[ $(<"$GROUP/work/memory.swap.max") == 0 && $(<"$GROUP/service/cpu.weight") == 1000 ]] || fail "groups"
 [[ $(stat -c '%U %G %a' "$CLIENTS") == "debug-sandbox sandbox-client 640" ]] || fail "the file for clients"
 
-say "The clients find the service, and nobody else does"
+say 90 "The clients find the service, and nobody else does"
 interface "$CLIENTS" client || fail "the interface"
 if setpriv --reuid nobody --regid nogroup --clear-groups cat "$CLIENTS"; then
     fail "others can read the secret"
@@ -77,7 +118,7 @@ instead() {
     printf '%s\n' "[Service]" "ExecStart=" "${@:2}" >"$1/$NAME.service.d/test.conf"
 }
 
-say "The firewall is needed"
+say 90 "The firewall is needed"
 systemctl start $NAME.service
 systemctl stop debug-sandbox-firewall.service
 is_off() { ! systemctl is-active --quiet $NAME.service; }
@@ -88,13 +129,13 @@ mv /etc/debug-sandbox/away /etc/debug-sandbox/firewall.nft
 systemctl reset-failed
 systemctl start debug-sandbox-firewall.service
 
-say "The tests, in the unit of the system"
+say 300 "The tests, in the unit of the system"
 # They make a hostile program there.
 mkdir -p target/tmp
 chown -R debug-sandbox target/tmp
 # The account has no home. Some tests look for its name in the sandbox.
 install -d -o debug-sandbox "$CACHE/somebody"
-for one in limits sandbox starter refused output ending run_python; do
+for one in limits sandbox starter refused output ending run_python check_python run_pytest; do
     # Left out is what first has to work outside the sandbox, and cannot in this unit:
     # the internet (PrivateNetwork), /home (ProtectHome), rare sockets, and sudo.
     instead /etc/systemd/system "ExecStart=$PWD/$(tests $one) --show-output \
@@ -104,6 +145,8 @@ for one in limits sandbox starter refused output ending run_python; do
         Type=oneshot Restart=no TimeoutStartSec=120 "ReadWritePaths=$PWD/target/tmp" \
         "Environment=CI=true FLOODS=1 NEEDS_GROUPS=1 HOME=$CACHE/somebody CARGO_MANIFEST_DIR=$PWD"
     systemctl daemon-reload
+    # Or systemd refuses a start after five others within 10 seconds.
+    systemctl reset-failed $NAME.service
     since=$(date +%s.%N)
     if systemctl start $NAME.service; then good=1; else good=; fi
     journalctl --sync
@@ -112,11 +155,11 @@ for one in limits sandbox starter refused output ending run_python; do
 done
 rmdir "$CACHE/somebody"
 
-say "Ways out of the unit"
+say 90 "Ways out of the unit"
 # An address of the internet, which others here do reach.
 internet=$(getent ahostsv4 github.com | awk 'NR == 1 {print $1}')
 python3 -m http.server 8000 --bind 127.0.0.1 >/dev/null 2>&1 &
-trap 'kill %1' EXIT
+server=$!
 soon "the port is open" eval '(exec 3<>/dev/tcp/127.0.0.1/8000) 2>/dev/null'
 cp /proc/net/unix target/sockets
 outside() {
@@ -126,7 +169,7 @@ outside() {
 inside() {
     instead /etc/systemd/system \
         "ExecStart=/usr/bin/python3 -I $PWD/systemd/ways-out.py $internet $PWD/target/sockets" \
-        Type=oneshot Restart=no "StandardOutput=truncate:/var/log/ways-out"
+        Type=oneshot Restart=no TimeoutStartSec=60 "StandardOutput=truncate:/var/log/ways-out"
     systemctl daemon-reload
     # Or systemd refuses a start after five others.
     systemctl reset-failed $NAME.service
@@ -166,7 +209,7 @@ inside >/tmp/inside
 [[ -z $(open_in /tmp/inside) ]] || fail "a way out: $(open_in /tmp/inside)"
 systemctl restart debug-sandbox-firewall.service
 
-say "A connection starts the service"
+say 90 "A connection starts the service"
 rm /etc/systemd/system/$NAME.service.d/test.conf
 systemctl daemon-reload
 is_off || fail "it runs already"
@@ -179,7 +222,7 @@ client bash -c "secret=\$(grep -oE '[0-9a-f]{64}' $CLIENTS)
 # It has tried a sandbox in this unit, and looked at what setup.sh has set.
 grep -qF '"problems":[]' target/info || fail "problems"
 
-say "A Python program fails, is repaired, and runs"
+say 90 "A Python program fails, is checked, repaired and tested, and runs"
 address=http://127.0.0.1:7391/v1
 secret=$(grep -oE '[0-9a-f]{64}' "$CLIENTS")
 context=$(printf '%032x' 1)
@@ -198,9 +241,19 @@ def mean(xs):
 EOF
 )"'"}]}'
 call write_python_file '{"path":"main.py","source_code":"from shop.cart import mean\nprint(mean([1, 2, 6]))\nopen(\"left\", \"w\")\n"}'
+call write_python_file '{"path":"test_cart.py","source_code":"from shop.cart import mean\n\ndef test_mean():\n    assert mean([1, 2, 6]) == 3\n"}'
 call run_python '{"script_path":"main.py"}'
 grep -qF 'IndexError: list index out of range' target/answer || fail "it did not fail"
+call run_pytest '{}'
+grep -qF '\"place\":\"shop/cart.py:2\"' target/answer || fail "the test did not fail"
+call write_python_file '{"path":"shop/cart.py","source_code":"def mean(xs):\n    return sum(xs) / len(x)\n"}'
+call check_python_code '{}'
+grep -qF "undefined name 'x'" target/answer || fail "the mistake was not found"
 call write_python_file '{"path":"shop/cart.py","source_code":"def mean(xs):\n    return sum(xs) / len(xs)\n"}'
+call check_python_code '{}'
+grep -qF '\"problems\":[]' target/answer || fail "a problem is left"
+call run_pytest '{}'
+grep -qF '\"passed\":1' target/answer || fail "the test does not pass"
 call run_python '{"script_path":"main.py"}'
 grep -qF '\"stdout\":\"3.0\\n\"' target/answer || fail "it does not run"
 call list_python_packages '{}'
@@ -208,7 +261,7 @@ grep -qF pytest target/answer || fail "no packages"
 [[ $(ask -X DELETE -o /dev/null -w '%{http_code}' "$address/contexts/$context") == 200 ]] || fail "not ended"
 systemctl stop $NAME.service
 
-say "Stopped and killed, while jobs run"
+say 120 "Stopped and killed, while jobs run"
 # lifecycle GROUP FOLDER COMMAND…: with the service of tests/ending.rs, which has jobs.
 processes() { find "$1" -name cgroup.procs -exec cat {} + 2>/dev/null | sort; }
 full() { [[ $(processes "$1/work" | wc -l) == 15 ]]; }
@@ -248,7 +301,7 @@ lifecycle "$GROUP" "$CACHE" systemctl
 rm /etc/systemd/system/$NAME.service.d/test.conf
 systemctl daemon-reload
 
-say "The unit of a user, with nobody logged in"
+say 180 "The unit of a user, with nobody logged in"
 # They have the same port.
 systemctl disable --now $NAME.service $NAME.socket
 chown -R "$SUDO_USER" target/tmp
@@ -275,5 +328,5 @@ as bash -c "$(declare -f instead); NAME=$NAME; instead \"\$@\"" - "$home/.config
 as systemctl --user daemon-reload
 lifecycle "$group" "$folder" as systemctl --user
 
-say "All is well"
+say 90 "All is well"
 systemd-analyze security --no-pager $NAME.service | tail -1

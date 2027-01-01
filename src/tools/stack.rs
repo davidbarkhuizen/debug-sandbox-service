@@ -9,8 +9,9 @@ const LONGEST: usize = 300;
 
 /// Takes the last such text out of the errors, and gives its frames, the newest
 /// first for each thread: `MainThread: shop/cart.py:31 in next_page`. A program
-/// can write such a text itself, so it is no more trusted than the rest.
-pub fn take(errors: &[u8]) -> Option<(Vec<String>, Vec<u8>)> {
+/// can write such a text itself, so it is no more trusted than the rest. Frames
+/// in files under one of the paths in `hidden` are left out.
+pub fn take(errors: &[u8], hidden: &[&str]) -> Option<(Vec<String>, Vec<u8>)> {
     let begin = errors
         .windows(BEGIN.len())
         .rposition(|text| text == BEGIN.as_bytes())?;
@@ -40,6 +41,7 @@ pub fn take(errors: &[u8]) -> Option<(Vec<String>, Vec<u8>)> {
             thread = name;
         } else if let Some(frame) = frame(whole)
             && frames.len() < LINES
+            && !hidden.iter().any(|path| frame.starts_with(path))
         {
             let line = format!("{thread}: {frame}");
             frames.push(line.chars().take(LONGEST).collect());
@@ -103,24 +105,27 @@ Extension modules: numpy._core._multiarray_umath (total: 1)
         ];
         for (before, after) in [("", ""), ("a\nb", "c\n"), (DUMP, "")] {
             let errors = format!("{before}{DUMP}{after}");
-            let (frames, rest) = take(errors.as_bytes()).expect("a stack");
+            let (frames, rest) = take(errors.as_bytes(), &[]).expect("a stack");
             assert_eq!(frames, wanted);
             assert_eq!(String::from_utf8_lossy(&rest), format!("{before}{after}"));
         }
-        assert_eq!(take(b"Fatal Python error: Segmentation fault\n"), None);
-        assert_eq!(take(b""), None);
-        assert_eq!(take(&BEGIN.as_bytes()[1..]), None);
+        let (frames, rest) = take(DUMP.as_bytes(), &["/usr/lib/"]).expect("a stack");
+        assert_eq!(frames, [wanted[0], wanted[2]]);
+        assert!(rest.is_empty());
+        assert_eq!(take(b"Fatal Python error: Segmentation fault\n", &[]), None);
+        assert_eq!(take(b"", &[]), None);
+        assert_eq!(take(&BEGIN.as_bytes()[1..], &[]), None);
     }
 
     #[test]
     fn a_hostile_stack_is_cut() {
         let long = format!("  File \"/work/{}\", line 1 in a\n", "x".repeat(10_000));
         let text = format!("{BEGIN}{}", long.repeat(200));
-        let (frames, rest) = take(text.as_bytes()).expect("a stack");
+        let (frames, rest) = take(text.as_bytes(), &[]).expect("a stack");
         assert_eq!((frames.len(), rest.len()), (LINES, 0));
         assert!(frames.iter().all(|line| line.chars().count() <= LONGEST));
         // Half of a dump, and bytes that are no text.
         let half = [BEGIN.as_bytes(), b"Thread 0x12\n  File \"\xff"].concat();
-        assert_eq!(take(&half).map(|(frames, _)| frames), Some(vec![]));
+        assert_eq!(take(&half, &[]).map(|(frames, _)| frames), Some(vec![]));
     }
 }
