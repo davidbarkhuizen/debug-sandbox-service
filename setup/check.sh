@@ -38,6 +38,28 @@ check "Ubuntu 26.04 on x86-64" eval '. /etc/os-release; [[ $ID$VERSION_ID$(uname
 for program in bwrap as ld cc gdb strace nasm objdump nft sshd; do
     check "$program is installed" command -v "$program"
 done
+
+# The likeliest way out of the sandbox is a mistake in Linux. Only from what apt and dpkg know
+# already. These are notes, as the service works, and a setup ends with one that waits for a restart.
+old=
+while read -r status package installed; do
+    [[ $status == ii ]] || continue
+    offered=$(apt-cache policy "$package" | awk '$1 == "Candidate:" {print $2}')
+    if dpkg --compare-versions "${offered:-0}" gt "$installed" 2>/dev/null; then
+        note "a newer Linux is offered and not installed: $package $offered. Run setup/setup.sh again"
+        old=1
+    fi
+done < <(dpkg-query -W -f '${db:Status-Abbrev} ${Package} ${Version}\n' 'linux-image-*' 2>/dev/null)
+# Others of the same kind, such as generic: the kinds cannot be compared.
+running=$(uname -r)
+newest=$(dpkg-query -W -f '${db:Status-Abbrev} ${Package}\n' "linux-image-[0-9]*-${running##*-}" 2>/dev/null |
+    sed -n 's/^ii *linux-image-//p' | sort -V | tail -1)
+if [[ $newest && $newest != "$running" &&
+    $(printf '%s\n' "$newest" "$running" | sort -V | tail -1) == "$newest" ]]; then
+    note "Linux $running runs, and the newer $newest is installed. Restart this machine"
+    old=1
+fi
+
 memory=$(awk '$1 == "MemTotal:" {print int($2 / 1000)}' /proc/meminfo)
 if ((memory < 7000)) || (($(nproc) < 4)); then
     note "$memory MB of memory and $(nproc) processors. Advised: 8 GB and 4"
@@ -106,6 +128,8 @@ if [[ -e /run/reboot-required ]]; then note "updates wait for a restart"; fi
 
 if ((failed)); then
     echo "This machine is NOT ready."
+elif [[ $old ]]; then
+    echo "This machine is ready, but its Linux is old: see the notes above."
 else
     echo "This machine is ready."
 fi

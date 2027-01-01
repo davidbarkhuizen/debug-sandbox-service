@@ -17,6 +17,18 @@ Ubuntu Server 26.04, with the defaults, and:
 
 If the router allows it, give the computer a fixed address.
 
+**Ubuntu Desktop works too,** if it is there already. Such a machine needs no desktop while it runs the service, and each program less is one less to attack. This starts it without one, from the next start on. `graphical.target` brings it back:
+
+```
+sudo systemctl set-default multi-user.target
+```
+
+**A laptop goes to sleep,** and then nobody reaches it. This turns that off, and `unmask` turns it on again:
+
+```
+sudo systemctl mask sleep.target suspend.target hibernate.target hybrid-sleep.target
+```
+
 ## 2. Run the script
 
 On the new computer. `--clients` names who may reach it by SSH: your network, or better the single computers, each with an address that does not change. It can be given several times.
@@ -34,7 +46,7 @@ It says what it will change, and asks. At the end it runs the check. If that ask
 sudo setup/check.sh
 ```
 
-The last line is `This machine is ready.` Each line above it that begins with `WRONG` says what is not. `note` is only advice.
+The last line is `This machine is ready.` If it says that Linux is old, a `note` above says what to do: run the setup again, or restart. Each line above it that begins with `WRONG` says what is not. `note` is only advice.
 
 The script can be run again at any time, for example with other `--clients`. Then only the last ones count.
 
@@ -51,7 +63,7 @@ sudo setup/setup.sh --clients 192.168.1.0/24
 
 | | Why |
 |---|---|
-| Installs updates, and `unattended-upgrades` for later ones | A mistake in Linux is the likeliest way out of the sandbox. Updates of Linux itself need a restart: `check.sh` says so |
+| Installs updates, and `unattended-upgrades` for later ones | A mistake in Linux is the likeliest way out of the sandbox. Updates of Linux itself need a restart. `check.sh` says so, and also if a newer Linux is offered and not installed |
 | Installs `bwrap`, Python with pytest and pyflakes, GDB, `strace`, the assemblers, the compiler and the linker | The service uses them |
 | Makes the account `debug-sandbox`, without password, login, `sudo` and home | The service runs in it. This is what a program finds if it gets out |
 | Makes the account `sandbox-client`, without password | For connections from your computer, later. It has a shell, as the SSH server needs one to run a single fixed command |
@@ -82,4 +94,4 @@ Keep the present connection open, and try a second one before you close it.
 
 ## How it is tested
 
-`setup/test.sh` runs in CI, on a virtual machine with Ubuntu 26.04 that is thrown away. It runs the setup twice, and then tries the firewall from a second network address that may come in and one that may not. **That machine is not a clean installation,** as it has many more packages. A restart is not tried there either, so `check.sh` has to be run again after one.
+`setup/test.sh` runs in CI, on a virtual machine with Ubuntu 26.04 that is thrown away. It runs the setup twice, once more with a made-up new Linux, which has to be installed and then named as waiting for a restart, and then tries the firewall from a second network address that may come in and one that may not. **That machine is not a clean installation,** as it has many more packages. A restart is not tried there either, so `check.sh` has to be run again after one.
