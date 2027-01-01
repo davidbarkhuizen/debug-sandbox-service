@@ -413,6 +413,22 @@ fn only_the_three_files(tried: &Tried) {
 #[test]
 fn no_open_file_of_the_service_gets_in() {
     let Some(place) = Place::new() else { return };
+    // As whoever starts the service can leave one open for it.
+    let inherited = std::fs::File::open("/etc/passwd").expect("a file");
+    let passed_on = || {
+        rustix::io::fcntl_setfd(&inherited, rustix::io::FdFlags::empty()).expect("a flag");
+    };
+    // The services of other tests can mark it again at any moment, so this is
+    // tried several times.
+    assert!((0..50).any(|_| {
+        passed_on();
+        outside(&["files", "self"]).0.contains("/etc/passwd")
+    }));
+    for _ in 0..20 {
+        passed_on();
+        only_the_three_files(&place.inside(&["files", "self"]));
+    }
+
     // By several services at the same time, so that a file passed to one could
     // get into another.
     thread::scope(|scope| {

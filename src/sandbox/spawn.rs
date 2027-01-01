@@ -97,6 +97,9 @@ fn start(bwrap: &Path, order: &Order) -> Result<Sandbox, Error> {
 
     // Nothing is guarded but the moment, so a panic of another thread is no harm.
     let passing = PASSING.lock().unwrap_or_else(|broken| broken.into_inner());
+    // Whoever started the service can have left files open for its children. The
+    // service's own are marked from the beginning, and this does no harm to them.
+    close_fds::set_fds_cloexec(3, &[]);
     // Passed on from here until it is dropped. `bwrap` closes its own once it
     // has read it.
     fcntl_setfd(&arguments, FdFlags::empty()).map_err(|error| Error::Failed(error.into()))?;
