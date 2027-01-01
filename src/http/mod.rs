@@ -11,8 +11,8 @@ use std::future::poll_fn;
 use std::io;
 use std::net::TcpListener;
 use std::pin::pin;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::task::Poll;
 use std::time::Duration;
 
@@ -33,6 +33,7 @@ use crate::calls::{self, Id, Reply};
 use crate::contexts::{self, Contexts, Order};
 use crate::errors::Error;
 use crate::log::log;
+use crate::problems::Problems;
 use crate::tools::table::{self, Tool, Toolbox};
 
 /// Connections at once. Further ones wait.
@@ -40,6 +41,10 @@ const CONNECTIONS: u32 = 200;
 
 /// Requests at once that can be large, as they are in memory while they are read.
 const BODIES: usize = 4;
+
+/// Calls at once that are read, run, or are being answered. So this is how many
+/// answers can be on their way to clients that do not take them.
+const CALLS: usize = 16;
 
 /// The most bytes of the first line and the headers.
 const HEAD: usize = 16_384;
@@ -59,6 +64,10 @@ pub struct Patience {
     pub connection: Duration,
     /// Between two lines in the log about requests that were refused.
     pub refused: Duration,
+    /// Between two looks for contexts that nobody uses any more.
+    pub old: Duration,
+    /// Between two looks for problems of the machine.
+    pub problems: Duration,
 }
 
 impl Default for Patience {
@@ -70,6 +79,8 @@ impl Default for Patience {
             // and to receive.
             connection: Duration::from_secs(720),
             refused: Duration::from_secs(60),
+            old: Duration::from_secs(60),
+            problems: Duration::from_secs(300),
         }
     }
 }
@@ -80,6 +91,7 @@ pub async fn serve(
     secret: &Secret,
     toolboxes: &'static [Toolbox],
     contexts: Contexts,
+    problems: Problems,
     patience: Patience,
     stop: impl Future<Output = ()>,
 ) -> io::Result<()> {
@@ -90,22 +102,28 @@ pub async fn serve(
         access: Access::new(secret, port),
         toolboxes,
         contexts,
+        problems: Arc::new(problems),
         patience,
         connections: Arc::new(Semaphore::new(CONNECTIONS as usize)),
         bodies: Semaphore::new(BODIES),
+        calls: Arc::new(Semaphore::new(CALLS)),
         strangers: Strangers::default(),
     });
     {
         let mut accepting = pin!(accept(listener, &server));
         let mut reporting = pin!(server.strangers.report(patience.refused));
+        let mut tidying = pin!(server.tidy());
+        let mut looking = pin!(server.look());
         let mut stop = pin!(stop);
         poll_fn(|context| {
             if stop.as_mut().poll(context).is_ready() {
                 return Poll::Ready(());
             }
-            // These two never end.
+            // These never end.
             let _ = accepting.as_mut().poll(context);
             let _ = reporting.as_mut().poll(context);
+            let _ = tidying.as_mut().poll(context);
+            let _ = looking.as_mut().poll(context);
             Poll::Pending
         })
         .await;
@@ -135,9 +153,12 @@ async fn connection(
     server: Arc<Server>,
     _place: OwnedSemaphorePermit,
 ) {
+    // The place of a call is given back with the connection, when all of the
+    // answer is sent or the client is gone.
+    let place = Mutex::new(None);
     let service = service_fn(|request| {
-        let server = server.clone();
-        async move { Ok::<_, Infallible>(server.answer(request).await) }
+        let (server, place) = (server.clone(), &place);
+        async move { Ok::<_, Infallible>(server.answer(request, place).await) }
     });
     let connection = hyper::server::conn::http1::Builder::new()
         .keep_alive(false)
@@ -153,16 +174,38 @@ struct Server {
     access: Access,
     toolboxes: &'static [Toolbox],
     contexts: Contexts,
+    problems: Arc<Problems>,
     patience: Patience,
     connections: Arc<Semaphore>,
     bodies: Semaphore,
+    calls: Arc<Semaphore>,
     strangers: Strangers,
 }
 
+/// What a connection with a call keeps until it ends.
+type Place = Mutex<Option<OwnedSemaphorePermit>>;
+
 impl Server {
-    async fn answer(&self, request: Request<Incoming>) -> Response<Full<Bytes>> {
+    /// Ends contexts that nobody uses any more.
+    async fn tidy(&self) -> Infallible {
+        loop {
+            sleep(self.patience.old).await;
+            self.contexts.end_old();
+        }
+    }
+
+    /// Looks for problems of the machine, as they can come and go.
+    async fn look(&self) -> Infallible {
+        loop {
+            sleep(self.patience.problems).await;
+            let problems = self.problems.clone();
+            let _ = tokio::task::spawn_blocking(move || problems.look_again()).await;
+        }
+    }
+
+    async fn answer(&self, request: Request<Incoming>, place: &Place) -> Response<Full<Bytes>> {
         let result = match self.access.check(request.uri(), request.headers()) {
-            Ok(()) => self.find(request).await,
+            Ok(()) => self.find(request, place).await,
             Err(refused) => {
                 self.strangers.count(refused);
                 Err(refused.into())
@@ -177,7 +220,7 @@ impl Server {
         response
     }
 
-    async fn find(&self, request: Request<Incoming>) -> Result<Reply, Error> {
+    async fn find(&self, request: Request<Incoming>, place: &Place) -> Result<Reply, Error> {
         let (head, body) = request.into_parts();
         // With what follows a `?`, as nothing here has that.
         let path = head.uri.path_and_query().map_or("", |path| path.as_str());
@@ -189,14 +232,15 @@ impl Server {
         };
         match parts[..] {
             ["", "v1", "info"] if method == Method::GET => {
-                Ok(Ok(table::info(self.toolboxes, &[])).into())
+                Ok(Ok(table::info(self.toolboxes, &self.problems.last())).into())
             }
             ["", "v1", "info"] => wrong("GET"),
             ["", "v1", "tools", name] if !name.is_empty() => {
                 if method != Method::POST {
                     return wrong("POST");
                 }
-                self.call(table::find(self.toolboxes, name), body).await
+                let tool = table::find(self.toolboxes, name);
+                self.call(tool, body, place).await
             }
             ["", "v1", "contexts", context] => {
                 if method != Method::PUT && method != Method::DELETE {
@@ -256,8 +300,13 @@ impl Server {
 
     /// `tool` is `None` if there is no such tool. The client hears that only after
     /// its request was read, or it might not get the answer.
-    async fn call(&self, tool: Option<&'static Tool>, body: Incoming) -> Result<Reply, Error> {
-        let reply = self.reply(tool, body).await;
+    async fn call(
+        &self,
+        tool: Option<&'static Tool>,
+        body: Incoming,
+        place: &Place,
+    ) -> Result<Reply, Error> {
+        let reply = self.reply(tool, body, place).await;
         // A call that was carried out has its line already.
         if let Err(error) = &reply {
             // A name that is not known could be anything.
@@ -267,7 +316,21 @@ impl Server {
         reply
     }
 
-    async fn reply(&self, tool: Option<&'static Tool>, body: Incoming) -> Result<Reply, Error> {
+    async fn reply(
+        &self,
+        tool: Option<&'static Tool>,
+        body: Incoming,
+        kept: &Place,
+    ) -> Result<Reply, Error> {
+        // Before anything is done. If the call was carried out before, its answer
+        // is still there for the next try.
+        let own = timeout(self.patience.body, self.calls.clone().acquire_owned()).await;
+        let own = own.ok().and_then(Result::ok).ok_or_else(|| {
+            let message = "too many clients do not take their answers. Try again later";
+            Error::new(429, "busy", message)
+        })?;
+        *kept.lock().unwrap_or_else(PoisonError::into_inner) = Some(own);
+
         let (call, size, place) = self.read(body, request::call).await?;
         let tool =
             tool.ok_or_else(|| Error::new(404, "no_such_tool", "there is no tool of this name"))?;

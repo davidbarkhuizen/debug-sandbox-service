@@ -6,9 +6,11 @@ use std::os::unix::fs::PermissionsExt;
 use std::sync::Arc;
 use std::thread;
 
+use debug_sandbox_service::clock::Clock;
 use debug_sandbox_service::contexts::{Contexts, Limits};
 use debug_sandbox_service::files::Home;
 use debug_sandbox_service::http::{Patience, Secret, serve};
+use debug_sandbox_service::problems::Problems;
 use debug_sandbox_service::tools::table::Toolbox;
 use tempfile::TempDir;
 use tokio::sync::oneshot;
@@ -16,8 +18,11 @@ use tokio::sync::oneshot;
 use crate::http::Client;
 
 /// It ends with this.
+#[allow(dead_code, reason = "not all tests use all of it")]
 pub struct Here {
     pub client: Client,
+    /// By which its contexts grow old.
+    pub clock: Clock,
     /// The service has its own folder in it.
     pub parent: TempDir,
     stop: Option<oneshot::Sender<()>>,
@@ -27,6 +32,15 @@ pub struct Here {
 #[allow(dead_code, reason = "not all tests use all of it")]
 impl Here {
     pub fn start(toolboxes: &'static [Toolbox], patience: Patience, limits: Limits) -> Here {
+        Here::with(toolboxes, patience, limits, Vec::new)
+    }
+
+    pub fn with(
+        toolboxes: &'static [Toolbox],
+        patience: Patience,
+        limits: Limits,
+        problems: impl Fn() -> Vec<String> + Send + Sync + 'static,
+    ) -> Here {
         // The service takes no folder that others can change.
         let parent = tempfile::Builder::new()
             .permissions(Permissions::from_mode(0o700))
@@ -40,6 +54,8 @@ impl Here {
             secret: secret.reveal().to_owned(),
         };
         let (stop, stopped) = oneshot::channel();
+        let clock = Clock::default();
+        let moved = clock.clone();
         let thread = thread::spawn(move || {
             let runtime = tokio::runtime::Builder::new_current_thread()
                 .enable_all()
@@ -47,8 +63,11 @@ impl Here {
             let stop = async {
                 let _ = stopped.await;
             };
-            let contexts = Contexts::new(home, limits);
-            let serving = serve(listener, &secret, toolboxes, contexts, patience, stop);
+            let contexts = Contexts::new(home, limits, moved);
+            let problems = Problems::new(problems);
+            let serving = serve(
+                listener, &secret, toolboxes, contexts, problems, patience, stop,
+            );
             runtime
                 .expect("a runtime")
                 .block_on(serving)
@@ -56,6 +75,7 @@ impl Here {
         });
         Here {
             client,
+            clock,
             parent,
             stop: Some(stop),
             thread: Some(thread),

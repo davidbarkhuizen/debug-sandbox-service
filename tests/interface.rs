@@ -27,6 +27,8 @@ const TOOLBOXES: &[Toolbox] = &[Toolbox {
         arguments: || json!({ "text": { "type": "string", "description": "The text" } }),
         required: &["text"],
         runs: false,
+        job: false,
+        needs: &[],
         seconds: 1,
         call: |work| {
             Ok(Answer {
@@ -199,6 +201,7 @@ fn it_says_what_it_has() {
         info["context"],
         json!(null) | json!(true) | json!(false)
     ));
+    assert!(list(&info["problems"]).len() <= 10);
     for problem in list(&info["problems"]) {
         assert!(is_plain(&problem, 200), "{problem}");
     }

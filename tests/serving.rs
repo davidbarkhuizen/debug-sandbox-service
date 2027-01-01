@@ -14,12 +14,13 @@ use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStderr, Command, Stdio};
-use std::sync::{Mutex, MutexGuard};
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use debug_sandbox_service::clients::Place;
-use debug_sandbox_service::contexts::Limits;
+use debug_sandbox_service::contexts::{ANSWER, Limits};
 use debug_sandbox_service::errors::Error;
 use debug_sandbox_service::http::{LARGEST, Patience, Secret};
 use debug_sandbox_service::log::only_places_of_panics;
@@ -378,7 +379,13 @@ const TOOLBOXES: &[Toolbox] = &[Toolbox {
         }),
         tool("large", |_| {
             Ok(Answer {
-                text: "x".repeat(20_000_000),
+                text: "x".repeat(ANSWER - 1_000),
+                ..Answer::default()
+            })
+        }),
+        tool("huge", |_| {
+            Ok(Answer {
+                text: "x".repeat(ANSWER),
                 ..Answer::default()
             })
         }),
@@ -399,6 +406,8 @@ const fn tool(name: &'static str, call: fn(&mut Work) -> Result<Answer, Error>) 
         arguments: || json!({}),
         required: &[],
         runs: true,
+        job: false,
+        needs: &[],
         seconds: 1,
         call,
     }
@@ -409,6 +418,8 @@ const SHORT: Patience = Patience {
     body: Duration::from_secs(1),
     connection: Duration::from_secs(2),
     refused: Duration::from_secs(60),
+    old: Duration::from_secs(60),
+    problems: Duration::from_secs(60),
 };
 
 /// That of the service, for what needs its time on a busy machine.
@@ -437,7 +448,54 @@ fn a_call_has_an_answer_or_an_error() {
     assert_eq!(refused.body, json!({ "error": error }));
     // The service goes on after a mistake of its own.
     assert_eq!(call("panic").error(), (500, "internal"));
+    assert_eq!(call("large").status, 200);
+    assert_eq!(call("huge").error(), (500, "internal"));
     assert_eq!(call("size").status, 200);
+}
+
+#[test]
+fn problems_are_looked_for_again() {
+    let looks = Arc::new(AtomicU32::new(0));
+    let count = looks.clone();
+    let patience = Patience {
+        problems: Duration::from_millis(100),
+        ..long()
+    };
+    let here = Here::with(TOOLBOXES, patience, Limits::default(), move || {
+        vec![format!("look {}", count.fetch_add(1, Ordering::Relaxed))]
+    });
+    let problems = || here.client.get("/v1/info").body["problems"].clone();
+    // Asking does not look.
+    for _ in 0..20 {
+        problems();
+    }
+    assert!(looks.load(Ordering::Relaxed) < 20);
+    let start = Instant::now();
+    while problems() == json!(["look 0"]) {
+        assert!(start.elapsed() < Duration::from_secs(20), "not again");
+        thread::sleep(Duration::from_millis(10));
+    }
+}
+
+#[test]
+fn the_service_says_what_is_wrong_here() {
+    let Some(service) = Service::start(&["--port", "0"], Stdio::null()) else {
+        return;
+    };
+    let problems = service.client().get("/v1/info").body["problems"].clone();
+    let has = |word: &str| problems.to_string().contains(word);
+    let read = |path| fs::read_to_string(path).unwrap_or_default();
+    // The tests of sandboxes run here only if there can be one.
+    let bwrap = Path::new("/usr/bin/bwrap").exists();
+    assert_eq!(has("no sandbox can be made"), !bwrap, "{problems}");
+    let pattern = read("/proc/sys/kernel/core_pattern");
+    assert_eq!(has("core_pattern"), pattern.starts_with('|'), "{problems}");
+    let scope = read("/proc/sys/kernel/yama/ptrace_scope");
+    assert_eq!(
+        has("ptrace_scope"),
+        ["", "0\n"].contains(&&*scope),
+        "{problems}"
+    );
 }
 
 #[test]
@@ -592,7 +650,7 @@ fn a_client_that_does_not_take_its_answer_loses_it() {
     let mut answer = Vec::new();
     let _ = stream.read_to_end(&mut answer);
     assert!(
-        answer.starts_with(b"HTTP/1.1 200") && answer.len() < 20_000_000,
+        answer.starts_with(b"HTTP/1.1 200") && answer.len() < ANSWER - 1_000,
         "{}",
         answer.len()
     );

@@ -104,7 +104,7 @@ What is particular to this service:
 - **`email`** is not used, and is not an error.
 - **Each connection is for one request.** The service closes it after the answer. So no client sends a call on one that is just being closed, and then does not know whether the call arrived.
 - **Further errors:** 404 `not_found` and 405 `wrong_method` for other paths and methods, and 408 `timeout` for a request that did not arrive in time.
-- **`problems`** names missing programs, a sandbox that does not work, handlers for crashes that are on, `ptrace_scope` 0, and a machine that is too small for the limits.
+- **`problems`** names missing programs with the tools that need them, a sandbox that does not work, handlers for crashes that are on, `ptrace_scope` 0, and a machine that is too small for the limits. The service looks at its start, before clients can find it, and then every 5 minutes: clients ask often, and looking starts a program in a sandbox. There are at most 10, of 200 characters, the worst first. Why there is no sandbox is in the log.
 
 **A failure of the client's program is no error of the service.** An assembler that finds a mistake, a program that crashes and one that runs out of time are results, with status 200.
 
@@ -281,6 +281,8 @@ They are settings of the service. A call can only ask for less.
 | The whole request | Within 60 s. At most 4 calls are read at once, and others wait. Requests to make, stop or end have at most 1,000 bytes, and do not wait for these |
 | Requests of all calls that run, together | 64 MB, as they hold their sources until they end, also if the client is gone. A call that has no room is `busy`, and was not carried out. A call that only repeats another needs no room |
 | Connections at once | 200. Others wait |
+| An answer | 5 MB. A tool has to keep to 1,000,000 characters itself, so a larger one is a mistake of the service: `internal` |
+| Connections with a call at once, from its arrival until its answer is sent | 16. So no more than 80 MB of answers can be on their way to clients that do not take them. Others wait for 60 s, and then get `busy`. If such a call was carried out before, its answer is still there for the next repeat |
 | Contexts, sessions, jobs at once | 8, 4, 4 |
 | All together | Memory and processor of all jobs and sessions, by default three quarters of what the machine has. The service itself is in another group, with a higher `cpu.weight`, so that it can always answer |
 
@@ -290,7 +292,7 @@ They are settings of the service. A call can only ask for less.
 - **A file:** the starter sets `RLIMIT_FSIZE` to 16 MB, which no program can raise again [T]. One that goes on writing is ended by the signal `SIGXFSZ`. A program can send that signal to itself, and then the limit is named as well. If a child wrote the file, as the linker below `cc`, only its own message tells
 - **Output:** the service ends the program when more than 1 MB has come. One that ended by itself just before that was seen keeps its own end, and `notes` names the limit
 
-**If there is no room for a context,** the answer is `busy`. *Not built yet:* the one that was not used for the longest time is ended, if that is over 10 minutes. Its next call gets `no_such_context`. Otherwise a client that crashed would block the next one for 2 hours. **If there is no room for a session,** the same rule ends only a session: its context and build folder stay, and its next call gets `invalid_session`. If there is none to end, the answer is `busy`. It is also `busy`, at once, if 4 jobs are running.
+**If there is no room for a context,** the one that was not used for the longest time is ended, if that is 10 minutes or more. Its next call gets `no_such_context`. Otherwise a client that crashed would block the next one for 2 hours. One with a running call is never ended for this or for its age, and its time counts from the end of the call. If there is none to end, the answer is `busy`. **If there is no room for a session** (not built yet), the same rule ends only a session: its context and build folder stay, and its next call gets `invalid_session`. If there is none to end, the answer is `busy`. It is also `busy`, at once, if 4 jobs are running.
 
 **Limits for all processes of a job or session together need a control group.** The service makes them itself, below one that `systemd` hands to it (`Delegate=yes`). It has to be in a group of its own below that one (`DelegateSubgroup=`), or it cannot pass on the limits [T]. This works in a unit of the user and in one of the system [T]. Nor may it write the limits of the unit's own group, which belong to `systemd` [V]. So the limits for all together are on a group `work` below it:
 

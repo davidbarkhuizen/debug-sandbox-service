@@ -175,7 +175,9 @@ is_off || fail "it runs already"
 soon "the service runs" ready
 client bash -c "secret=\$(grep -oE '[0-9a-f]{64}' $CLIENTS)
     curl -sf --max-time 10 -H \"Authorization: Bearer \$secret\" http://127.0.0.1:7391/v1/info" |
-    grep -F '"name":"debug-sandbox-service"' || fail "another answer"
+    tee target/info | grep -F '"name":"debug-sandbox-service"' || fail "another answer"
+# It has tried a sandbox in this unit, and looked at what setup.sh has set.
+grep -qF '"problems":[]' target/info || fail "problems"
 systemctl stop $NAME.service
 
 say "Stopped and killed, while jobs run"
