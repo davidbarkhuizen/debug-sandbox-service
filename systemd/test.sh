@@ -335,7 +335,7 @@ install -m 644 "$lab/ssh_host_ed25519_key-cert.pub" /etc/ssh/
 install -m 644 "$lab/user_ca.pub" /etc/ssh/sandbox_user_ca.pub
 echo sandbox-client >/etc/ssh/sandbox_principals
 : >/etc/ssh/sandbox_revoked
-sed -n '/^HostCertificate /,/^```/{/^```/!p}' docs/spec.md >/etc/ssh/sshd_config.d/20-sandbox.conf
+sed -n '/^HostCertificate /,/^ *ForceCommand /p' docs/spec.md >/etc/ssh/sshd_config.d/20-sandbox.conf
 mkdir -p /run/sshd
 sshd -t
 systemctl restart ssh
