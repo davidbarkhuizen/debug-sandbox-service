@@ -3,11 +3,14 @@
 /// The version, as `--version` says it.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
+pub mod calls;
 pub mod clients;
+pub mod contexts;
 pub mod errors;
 pub mod files;
 pub mod http;
 pub mod log;
 pub mod sandbox;
 pub mod service;
+pub mod stop;
 pub mod tools;

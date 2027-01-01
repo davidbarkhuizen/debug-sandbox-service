@@ -2,18 +2,21 @@
 //! interface. They need only an address and a secret. `TOOL_SERVER` can be the
 //! file of any server that runs. Without it, one is started here.
 
+#[path = "common/here.rs"]
+mod here;
 #[path = "common/http.rs"]
 mod http;
 
 use std::collections::BTreeSet;
 use std::fs;
-use std::net::TcpListener;
 use std::sync::OnceLock;
 
-use debug_sandbox_service::http::{Patience, Secret, serve};
+use debug_sandbox_service::contexts::Limits;
+use debug_sandbox_service::http::Patience;
 use debug_sandbox_service::tools::table::{Answer, Tool, Toolbox};
-use http::Client;
-use serde_json::json;
+use here::Here;
+use http::{Client, new_id};
+use serde_json::{Value, json};
 
 const TOOLBOXES: &[Toolbox] = &[Toolbox {
     name: "trial",
@@ -25,9 +28,12 @@ const TOOLBOXES: &[Toolbox] = &[Toolbox {
         required: &["text"],
         runs: false,
         seconds: 1,
-        call: |arguments| {
+        call: |work| {
             Ok(Answer {
-                text: arguments["text"].as_str().unwrap_or_default().to_owned(),
+                text: work.arguments["text"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_owned(),
                 notes: vec!["a note".into()],
             })
         },
@@ -40,27 +46,9 @@ fn server() -> &'static Client {
         if let Some(file) = std::env::var_os("TOOL_SERVER") {
             return Client::from_file(&fs::read_to_string(file).expect("the file of the server"));
         }
-        let listener = TcpListener::bind("127.0.0.1:0").expect("a port");
-        let port = listener.local_addr().expect("an address").port();
-        let secret = Secret::new().expect("a secret");
-        let client = Client {
-            port,
-            secret: secret.reveal().to_owned(),
-        };
-        std::thread::spawn(move || {
-            let runtime = tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build();
-            let serving = serve(
-                listener,
-                &secret,
-                TOOLBOXES,
-                Patience::default(),
-                std::future::pending(),
-            );
-            runtime.expect("a runtime").block_on(serving)
-        });
-        client
+        static HERE: OnceLock<Here> = OnceLock::new();
+        let start = || Here::start(TOOLBOXES, Patience::default(), Limits::default());
+        HERE.get_or_init(start).client.clone()
     })
 }
 
@@ -276,6 +264,11 @@ fn it_says_what_it_has() {
 fn a_wrong_request_is_explained() {
     let server = server();
     let wrong = (400, "invalid_request");
+    let mut good = json!({ "arguments": {} });
+    if keeps_a_state() {
+        good["context"] = new_id().into();
+        good["request_id"] = new_id().into();
+    }
     for (body, error) in [
         (String::new(), wrong),
         ("{no".into(), wrong),
@@ -286,7 +279,7 @@ fn a_wrong_request_is_explained() {
         (r#"{"arguments": null}"#.into(), wrong),
         (r#"{"arguments": {}, "more": 1}"#.into(), wrong),
         ("[".repeat(5_000), wrong),
-        (r#"{"arguments": {}}"#.into(), (404, "no_such_tool")),
+        (good.to_string(), (404, "no_such_tool")),
     ] {
         let reply = server.post(CALL, &body);
         assert_eq!(reply.error(), error, "{body:.40}");
@@ -309,4 +302,70 @@ fn a_huge_request_is_refused_with_an_answer() {
     let mut body = br#"{"arguments": {"text": ""#.to_vec();
     body.resize(80_000_000, b'x');
     assert_eq!(server().post(CALL, &body).error(), (413, "too_large"));
+}
+
+/// Whether section 7 holds for the server.
+fn keeps_a_state() -> bool {
+    server().get("/v1/info").body["context"] == true
+}
+
+#[test]
+fn contexts_are_made_and_ended_as_often_as_one_asks() {
+    if !keeps_a_state() {
+        return;
+    }
+    let (server, context) = (server(), new_id());
+    for _ in 0..2 {
+        let made = server.make(&context);
+        assert!(made.status == 200 && made.body.is_object(), "{made:?}");
+    }
+    // A call that it never heard of.
+    assert_eq!(server.stop(&context, &new_id()).status, 200);
+    for _ in 0..2 {
+        let ended = server.delete(&context);
+        assert!(ended.status == 200 && ended.body.is_object(), "{ended:?}");
+    }
+    let gone = (404, "no_such_context");
+    assert_eq!(server.stop(&context, &new_id()).error(), gone);
+    for tool in server.get("/v1/info").body["tools"]
+        .as_array()
+        .expect("a list")
+    {
+        let name = tool["name"].as_str().expect("a name");
+        let reply = server.call(name, &context, &new_id(), &json!({}));
+        assert_eq!(reply.error(), gone, "{name}");
+    }
+}
+
+#[test]
+fn a_wrong_request_about_a_context_is_explained() {
+    if !keeps_a_state() {
+        return;
+    }
+    let (server, id) = (server(), new_id());
+    let wrong = (400, "invalid_request");
+    let long = format!("{id}0");
+    for name in ["x", "..", &id[1..], &long, &"g".repeat(32)] {
+        assert_eq!(server.make(name).error(), wrong, "{name}");
+        assert_eq!(server.delete(name).error(), wrong, "{name}");
+        assert_eq!(server.stop(name, &id).error(), wrong, "{name}");
+        assert_eq!(server.stop(&id, name).error(), wrong, "{name}");
+    }
+    let stop = format!("/v1/contexts/{id}/stop");
+    let more = json!({ "request_id": id, "more": 1 });
+    for body in [
+        json!({}),
+        json!([]),
+        json!({ "request_id": 1 }),
+        more,
+        Value::Null,
+    ] {
+        assert_eq!(
+            server.post(&stop, body.to_string()).error(),
+            wrong,
+            "{body}"
+        );
+    }
+    assert_eq!(server.get(&stop).status, 405);
+    assert_eq!(server.get(&format!("/v1/contexts/{id}")).status, 405);
 }

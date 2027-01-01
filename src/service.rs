@@ -4,6 +4,7 @@ use std::io;
 use std::net::{Ipv4Addr, TcpListener};
 use std::os::fd::AsFd;
 use std::path::Path;
+use std::sync::Arc;
 use std::thread;
 use std::time::Duration;
 
@@ -13,10 +14,11 @@ use signal_hook::iterator::Signals;
 
 use crate::VERSION;
 use crate::clients::Place;
+use crate::contexts::{Contexts, Limits};
 use crate::files::Home;
 use crate::http::{self, Patience, Secret};
 use crate::log::{log, only_places_of_panics};
-use crate::sandbox::groups::{Groups, Limits};
+use crate::sandbox::groups::{self, Groups};
 use crate::sandbox::{BWRAP, Spawner};
 use crate::tools::table::{NAME, TOOLBOXES};
 
@@ -26,7 +28,7 @@ use crate::tools::table::{NAME, TOOLBOXES};
 pub struct Service {
     // The order counts: no program may run any more when its folder goes.
     pub spawner: Spawner,
-    pub home: Home,
+    pub home: Arc<Home>,
 }
 
 impl Service {
@@ -35,8 +37,8 @@ impl Service {
     pub fn start(parent: &Path, starter: &Path) -> io::Result<Service> {
         // What an earlier service left running ends first, as it can still use
         // the folder that is deleted next.
-        let groups = Groups::new("work", Limits::of_machine()?)?;
-        let home = Home::new(parent)?;
+        let groups = Groups::new("work", groups::Limits::of_machine()?)?;
+        let home = Arc::new(Home::new(parent)?);
         let spawner = Spawner::new(Path::new(BWRAP), starter, groups)?;
         Ok(Service { spawner, home })
     }
@@ -93,9 +95,12 @@ pub fn serve(port: Option<u16>) -> io::Result<()> {
         drop(announced);
     };
     let patience = Patience::default();
-    let result = runtime.block_on(http::serve(listener, &secret, TOOLBOXES, patience, stop));
+    let contexts = Contexts::new(service.home.clone(), Limits::default());
+    let serving = http::serve(listener, &secret, TOOLBOXES, contexts, patience, stop);
+    let result = runtime.block_on(serving);
+    // All contexts have ended, or never will by themselves.
+    runtime.shutdown_timeout(Duration::from_secs(1));
     drop(service);
-    runtime.shutdown_timeout(Duration::from_secs(2));
     result
 }
 

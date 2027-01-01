@@ -1,6 +1,8 @@
 //! The service as a process: the file for clients, the port, the log and the
 //! end. And its limits for requests, with shorter times than it really has.
 
+#[path = "common/here.rs"]
+mod here;
 #[path = "common/http.rs"]
 mod http;
 
@@ -17,14 +19,15 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use debug_sandbox_service::clients::Place;
+use debug_sandbox_service::contexts::Limits;
 use debug_sandbox_service::errors::Error;
-use debug_sandbox_service::http::{LARGEST, Patience, Secret, serve};
+use debug_sandbox_service::http::{LARGEST, Patience, Secret};
 use debug_sandbox_service::log::only_places_of_panics;
-use debug_sandbox_service::tools::table::{Answer, Tool, Toolbox};
-use http::{Client, read};
+use debug_sandbox_service::tools::table::{Answer, Tool, Toolbox, Work};
+use here::Here;
+use http::{Client, body, new_id, read};
 use serde_json::{Value, json};
 use tempfile::TempDir;
-use tokio::sync::oneshot;
 
 const FILE: &str = "tool-servers/debug-sandbox-service.json";
 
@@ -102,7 +105,12 @@ impl Service {
 
 impl Drop for Service {
     fn drop(&mut self) {
-        let _ = self.process.kill();
+        // By `SIGTERM`, as a service that is killed leaves its folder to the next
+        // one, and there may be none.
+        let id = rustix::process::Pid::from_child(&self.process);
+        if let Ok(None) = self.process.try_wait() {
+            let _ = rustix::process::kill_process(id, rustix::process::Signal::TERM);
+        }
         let _ = self.process.wait();
     }
 }
@@ -167,7 +175,15 @@ fn the_log_has_nothing_of_a_client() {
         return;
     };
     let client = service.client();
-    let body = json!({ "arguments": { MARK: MARK }, "email": MARK }).to_string();
+    let context = new_id();
+    assert_eq!(client.make(&context).status, 200);
+    let call = json!({
+        "arguments": { MARK: MARK },
+        "context": context,
+        "request_id": new_id(),
+        "email": MARK,
+    });
+    let body = call.to_string();
     client.post(&format!("/v1/tools/{MARK}"), &body);
     client.post(&format!("/v1/tools/{MARK}"), MARK);
     client.get(&format!("/{MARK}?{MARK}"));
@@ -184,8 +200,8 @@ fn the_log_has_nothing_of_a_client() {
         !log.contains(MARK) && !log.contains(&client.secret),
         "{log}"
     );
-    assert_eq!(log.matches("?: no_such_tool, ").count(), 1, "{log}");
-    assert_eq!(log.matches("?: invalid_request, ").count(), 1, "{log}");
+    assert_eq!(log.matches("?: no_such_tool").count(), 1, "{log}");
+    assert_eq!(log.matches("?: invalid_request").count(), 1, "{log}");
     // Once for the first, and once at the end, as less than a minute has passed.
     let refused: Vec<_> = log
         .lines()
@@ -351,22 +367,18 @@ const TOOLBOXES: &[Toolbox] = &[Toolbox {
     name: "trial",
     purpose: "Only for the tests",
     tools: &[
-        tool("size", |arguments| {
+        tool("size", |work| {
             Ok(Answer {
-                text: match arguments.get("text") {
+                text: match work.arguments.get("text") {
                     Some(text) => text.as_str().map_or(0, str::len).to_string(),
                     None => "nothing".into(),
                 },
                 ..Answer::default()
             })
         }),
-        tool("slow", |_| {
-            thread::sleep(Duration::from_millis(400));
-            Ok(Answer::default())
-        }),
         tool("large", |_| {
             Ok(Answer {
-                text: "x".repeat(50_000_000),
+                text: "x".repeat(20_000_000),
                 ..Answer::default()
             })
         }),
@@ -376,14 +388,11 @@ const TOOLBOXES: &[Toolbox] = &[Toolbox {
                 ..Error::new(422, "not_today", "ask tomorrow")
             })
         }),
-        tool("panic", |arguments| panic!("{arguments:?}")),
+        tool("panic", |work| panic!("{:?}", work.arguments)),
     ],
 }];
 
-const fn tool(
-    name: &'static str,
-    call: fn(&serde_json::Map<String, Value>) -> Result<Answer, Error>,
-) -> Tool {
+const fn tool(name: &'static str, call: fn(&mut Work) -> Result<Answer, Error>) -> Tool {
     Tool {
         name,
         description: "For a test",
@@ -393,13 +402,6 @@ const fn tool(
         seconds: 1,
         call,
     }
-}
-
-/// A server in this process. It ends with this.
-struct Here {
-    client: Client,
-    stop: Option<oneshot::Sender<()>>,
-    thread: Option<thread::JoinHandle<()>>,
 }
 
 const SHORT: Patience = Patience {
@@ -414,56 +416,15 @@ fn long() -> Patience {
     Patience::default()
 }
 
-impl Here {
-    fn start(patience: Patience) -> Here {
-        let listener = TcpListener::bind("127.0.0.1:0").expect("a port");
-        let secret = Secret::new().expect("a secret");
-        let client = Client {
-            port: listener.local_addr().expect("an address").port(),
-            secret: secret.reveal().to_owned(),
-        };
-        let (stop, stopped) = oneshot::channel();
-        let thread = thread::spawn(move || {
-            let runtime = tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build();
-            let stop = async {
-                let _ = stopped.await;
-            };
-            let serving = serve(listener, &secret, TOOLBOXES, patience, stop);
-            runtime
-                .expect("a runtime")
-                .block_on(serving)
-                .expect("served");
-        });
-        Here {
-            client,
-            stop: Some(stop),
-            thread: Some(thread),
-        }
-    }
-
-    fn stop(&mut self) {
-        drop(self.stop.take());
-        if let Some(thread) = self.thread.take() {
-            thread.join().expect("ended well");
-        }
-    }
-}
-
-impl Drop for Here {
-    fn drop(&mut self) {
-        drop(self.stop.take());
-    }
+fn start(patience: Patience) -> Here {
+    Here::start(TOOLBOXES, patience, Limits::default())
 }
 
 #[test]
 fn a_call_has_an_answer_or_an_error() {
-    let here = Here::start(long());
-    let call = |tool: &str| {
-        here.client
-            .post(&format!("/v1/tools/{tool}"), r#"{"arguments": {}}"#)
-    };
+    let here = start(long());
+    let context = here.context();
+    let call = |tool: &str| here.client.call(tool, &context, &new_id(), &json!({}));
     let size = call("size");
     assert_eq!(
         (size.status, size.body),
@@ -481,12 +442,13 @@ fn a_call_has_an_answer_or_an_error() {
 
 #[test]
 fn the_largest_request_works_and_a_larger_one_does_not() {
-    let here = Here::start(long());
-    let around = r#"{"arguments":{"text":""}}"#.len();
+    let here = start(long());
+    let context = here.context();
+    let of = |text: &str| body(&context, &new_id(), &json!({ "text": text }));
+    let around = of("").len();
     for (size, good) in [(LARGEST, true), (LARGEST + 1, false)] {
         let text = "x".repeat(size - around);
-        let body = format!(r#"{{"arguments":{{"text":"{text}"}}}}"#);
-        let reply = here.client.post("/v1/tools/size", &body);
+        let reply = here.client.post("/v1/tools/size", of(&text));
         if good {
             assert_eq!(reply.body["text"], text.len().to_string());
         } else {
@@ -522,7 +484,7 @@ fn the_largest_request_works_and_a_larger_one_does_not() {
 
 #[test]
 fn a_stranger_is_refused_before_the_body() {
-    let here = Here::start(long());
+    let here = start(long());
     let mut stream = here.client.connect();
     let port = here.client.port;
     let start = Instant::now();
@@ -541,7 +503,7 @@ fn a_stranger_is_refused_before_the_body() {
 
 #[test]
 fn a_client_that_sends_slowly_is_not_waited_for() {
-    let here = Here::start(Patience {
+    let here = start(Patience {
         connection: long().connection,
         ..SHORT
     });
@@ -574,7 +536,7 @@ fn a_client_that_sends_slowly_is_not_waited_for() {
 
 #[test]
 fn headers_have_a_limit() {
-    let here = Here::start(long());
+    let here = start(long());
     let size = |size| format!("{}X: {}\r\n", here.client.headers(), "x".repeat(size));
     let reply = here.client.send("GET /v1/info", &size(8_000), b"");
     assert_eq!(reply.expect("an answer").status, 200);
@@ -584,7 +546,7 @@ fn headers_have_a_limit() {
 
 #[test]
 fn slow_clients_do_not_keep_others_out() {
-    let here = Here::start(SHORT);
+    let here = start(SHORT);
     // More than there can be at once, and none of them says a word.
     let start = Instant::now();
     let _silent: Vec<_> = (0..250).map(|_| here.client.connect()).collect();
@@ -595,7 +557,8 @@ fn slow_clients_do_not_keep_others_out() {
 
 #[test]
 fn only_some_requests_are_read_at_once() {
-    let here = Here::start(SHORT);
+    let here = start(SHORT);
+    let context = here.context();
     let head = here.client.headers();
     let start = Instant::now();
     let _slow: Vec<_> = (0..4)
@@ -608,17 +571,17 @@ fn only_some_requests_are_read_at_once() {
         .collect();
     // So that they come first.
     thread::sleep(SHORT.body / 4);
-    let reply = here.client.post("/v1/tools/size", r#"{"arguments": {}}"#);
+    let reply = here.client.call("size", &context, &new_id(), &json!({}));
     assert_eq!(reply.status, 200);
     assert!(start.elapsed() >= SHORT.body, "{:?}", start.elapsed());
 }
 
 #[test]
 fn a_client_that_does_not_take_its_answer_loses_it() {
-    let here = Here::start(SHORT);
+    let here = start(SHORT);
     let head = here.client.headers();
     let mut stream = here.client.connect();
-    let body = r#"{"arguments": {}}"#;
+    let body = body(&here.context(), &new_id(), &json!({}));
     let length = body.len();
     write!(
         stream,
@@ -629,7 +592,7 @@ fn a_client_that_does_not_take_its_answer_loses_it() {
     let mut answer = Vec::new();
     let _ = stream.read_to_end(&mut answer);
     assert!(
-        answer.starts_with(b"HTTP/1.1 200") && answer.len() < 50_000_000,
+        answer.starts_with(b"HTTP/1.1 200") && answer.len() < 20_000_000,
         "{}",
         answer.len()
     );
@@ -637,7 +600,7 @@ fn a_client_that_does_not_take_its_answer_loses_it() {
 
 #[test]
 fn each_connection_is_for_one_request() {
-    let here = Here::start(long());
+    let here = start(long());
     let mut stream = here.client.connect();
     let head = here.client.headers().replace("Connection: close\r\n", "");
     let request = format!("GET /v1/info HTTP/1.1\r\n{head}\r\n");
@@ -645,19 +608,4 @@ fn each_connection_is_for_one_request() {
     let mut answer = String::new();
     let _ = stream.read_to_string(&mut answer);
     assert_eq!(answer.matches("HTTP/1.1 200").count(), 1, "{answer}");
-}
-
-#[test]
-fn a_call_that_runs_at_the_end_has_its_answer() {
-    let mut here = Here::start(long());
-    let client = here.client.clone();
-    let call = thread::spawn(move || client.post("/v1/tools/slow", r#"{"arguments": {}}"#));
-    thread::sleep(Duration::from_millis(150));
-    here.stop();
-    assert_eq!(call.join().expect("an answer").status, 200);
-    let port = here.client.port;
-    assert!(
-        std::net::TcpStream::connect(("127.0.0.1", port)).is_err(),
-        "still open"
-    );
 }

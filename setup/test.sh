@@ -7,6 +7,9 @@ cd "$(dirname "$0")"
     exit 2
 }
 
+# The server of this source sometimes refuses a download, and nothing here needs it.
+{ grep -rl packages.microsoft.com /etc/apt/sources.list.d || true; } | xargs -r rm -v
+
 # The machines of CI have much that a clean one has not. These take long to update, or fail
 # while systemd starts anew.
 apt-get -qq -y purge 'php*' firefox google-chrome-stable microsoft-edge-stable azure-cli \

@@ -4,6 +4,7 @@ use http_body_util::BodyExt;
 use hyper::body::Incoming;
 use serde_json::{Map, Value};
 
+use crate::calls::{self, Id};
 use crate::errors::Error;
 
 /// The most bytes of a request.
@@ -43,24 +44,67 @@ pub async fn read(mut body: Incoming) -> Result<Vec<u8>, Error> {
     Ok(whole)
 }
 
-/// The arguments in the body of a call.
-pub fn arguments(body: &[u8]) -> Result<Map<String, Value>, Error> {
+/// What the body of a call says.
+#[derive(Debug, PartialEq)]
+pub struct Call {
+    pub arguments: Map<String, Value>,
+    pub context: Id,
+    pub request: Id,
+}
+
+pub fn call(body: &[u8]) -> Result<Call, Error> {
+    let mut body = object(body)?;
+    // The address of the user, for which this service has no use.
+    body.remove("email");
+    let Some(Value::Object(arguments)) = body.remove("arguments") else {
+        return Err(Error::invalid("the body needs an object \"arguments\""));
+    };
+    let call = Call {
+        arguments,
+        context: take_id(&mut body, "context")?,
+        request: take_id(&mut body, "request_id")?,
+    };
+    nothing_else(&body)?;
+    Ok(call)
+}
+
+/// The call that is to be stopped.
+pub fn stop(body: &[u8]) -> Result<Id, Error> {
+    let mut body = object(body)?;
+    let request = take_id(&mut body, "request_id")?;
+    nothing_else(&body)?;
+    Ok(request)
+}
+
+/// For requests that say all in their first line.
+pub fn empty(body: &[u8]) -> Result<(), Error> {
+    if body.is_empty() {
+        return Ok(());
+    }
+    nothing_else(&object(body)?)
+}
+
+fn object(body: &[u8]) -> Result<Map<String, Value>, Error> {
     if values(body) > VALUES {
         let message = format!("a request can have at most {VALUES} values");
         return Err(Error::new(413, "too_large", message));
     }
     // What is wrong with it is not repeated, as that would be the client's text.
-    let wrong = || Error::invalid("the body has to be a JSON object with an object \"arguments\"");
-    let mut body: Map<String, Value> = serde_json::from_slice(body).map_err(|_| wrong())?;
-    // The address of the user, for which this service has no use.
-    body.remove("email");
-    match (body.remove("arguments"), body.is_empty()) {
-        (Some(Value::Object(arguments)), true) => Ok(arguments),
-        (Some(_), false) => Err(Error::invalid(
-            "the body has a field that this service does not know",
-        )),
-        _ => Err(wrong()),
+    serde_json::from_slice(body).map_err(|_| Error::invalid("the body has to be a JSON object"))
+}
+
+fn take_id(body: &mut Map<String, Value>, name: &str) -> Result<Id, Error> {
+    let id = body.remove(name);
+    let id = id.as_ref().and_then(Value::as_str).and_then(calls::id);
+    id.ok_or_else(|| Error::invalid(format!("{name} has to be 32 hexadecimal digits")))
+}
+
+fn nothing_else(body: &Map<String, Value>) -> Result<(), Error> {
+    if body.is_empty() {
+        return Ok(());
     }
+    let message = "the body has a field that this service does not know";
+    Err(Error::invalid(message))
 }
 
 /// At least how many values a JSON text has, without making any: each begins
@@ -97,21 +141,44 @@ mod tests {
 
     #[test]
     fn only_known_fields_are_taken() {
-        let code = |body: &str| arguments(body.as_bytes()).map_err(|error| error.code);
-        assert_eq!(code(r#"{"arguments": {}}"#), Ok(Map::new()));
-        assert_eq!(code(r#"{"arguments": {}, "email": 1}"#), Ok(Map::new()));
+        let ids = format!(r#""context": "{0}1", "request_id": "{0}2""#, "0".repeat(31));
+        let code = |body: &str| call(body.as_bytes()).map_err(|error| error.code);
+        let good = Call {
+            arguments: Map::new(),
+            context: 1,
+            request: 2,
+        };
+        assert_eq!(code(&format!(r#"{{"arguments": {{}}, {ids}}}"#)), Ok(good));
+        let with_address = format!(r#"{{"arguments": {{}}, {ids}, "email": 1}}"#);
+        assert!(code(&with_address).is_ok());
         for body in [
-            "",
-            "{",
-            "[]",
-            "{}",
-            r#"{"arguments": []}"#,
-            r#"{"arguments": {}, "more": 1}"#,
-            r#"{"arguments": {}} x"#,
+            String::new(),
+            "{".into(),
+            "[]".into(),
+            "{}".into(),
+            format!("{{{ids}}}"),
+            format!(r#"{{"arguments": [], {ids}}}"#),
+            format!(r#"{{"arguments": {{}}, {ids}, "more": 1}}"#),
+            format!(r#"{{"arguments": {{}}, {ids}}} x"#),
+            r#"{"arguments": {}}"#.into(),
+            r#"{"arguments": {}, "context": 1, "request_id": 2}"#.into(),
         ] {
-            assert_eq!(code(body), Err("invalid_request"), "{body}");
+            assert_eq!(code(&body), Err("invalid_request"), "{body}");
         }
         let many = format!(r#"{{"arguments": [{}1]}}"#, "1,".repeat(VALUES));
         assert_eq!(code(&many), Err("too_large"));
+    }
+
+    #[test]
+    fn small_requests_have_nothing_more_either() {
+        let id = "0".repeat(32);
+        assert_eq!(
+            stop(format!(r#"{{"request_id": "{id}"}}"#).as_bytes()),
+            Ok(0)
+        );
+        assert!(stop(format!(r#"{{"request_id": "{id}", "x": 1}}"#).as_bytes()).is_err());
+        assert!(stop(b"").is_err());
+        assert!(empty(b"").is_ok() && empty(b"{}").is_ok());
+        assert!(empty(b"{\"x\": 1}").is_err() && empty(b"x").is_err());
     }
 }

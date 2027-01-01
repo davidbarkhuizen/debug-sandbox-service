@@ -37,6 +37,8 @@ interface() { "${@:2}" env "TOOL_SERVER=$1" "$(tests interface)" 2>&1 | grep -E 
 client() { setpriv --reuid sandbox-client --regid sandbox-client --clear-groups "$@"; }
 
 say "The machine"
+# The server of this source sometimes refuses a download, and nothing here needs it.
+{ grep -rl packages.microsoft.com /etc/apt/sources.list.d || true; } | xargs -r rm -v
 apt-get -qq -y purge 'php*' firefox google-chrome-stable microsoft-edge-stable azure-cli \
     >/dev/null || apt-get -qq -y purge 'php*' >/dev/null
 setup/setup.sh --clients 10.99.0.2 --yes >/dev/null

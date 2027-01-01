@@ -95,9 +95,12 @@ What is particular to this service:
 
 - **A call without its context does nothing.** After a restart, or when a context has ended, the answer is `no_such_context`. The service never makes a context by itself. Otherwise it would seem to a model that its files had vanished, and a repeated call could run a second time (SVC-5).
 - **One call at a time** for each context. A second one gets `busy`, unless it has the same `request_id`: then it waits for the first answer.
-- **A broken connection means nothing:** the work goes on, and the answer is kept for the repeat. Only `stop` stops it.
+- **A broken connection means nothing:** the work goes on, and the answer is kept for the repeat. Only `stop` stops it, and the end of the context.
+- **What is remembered.** The last answer of a context is kept as long as the context. Earlier ones are kept for 5 minutes, but at most 8 MB of them together. If an answer is not there any more, a repeat gets 422 `answer_lost`, and nothing is done again. That a call came is remembered longer: for the last 100,000 calls and stops of a context. If there are more within 5 minutes, the next one gets `busy`.
+- **The same `request_id`** with another tool or other arguments is `invalid_request`.
 - **`stop`** ends a job. The program of a session is stopped where it is, and the session stays. The call that was running is answered with 422 `stopped`, as the common interface wants it. What the program did until then is seen by the next call: `inspect_registers_state` says where it stands. For a call that is over, `stop` does nothing. If it arrives before its call, that call is not carried out.
-- **`DELETE`** during a call ends that too.
+- **`DELETE`** during a call ends that too, and it is answered with `stopped`. The answer to `DELETE` comes when the files are deleted.
+- **If a call does not end within 5 seconds** after `stop` or `DELETE`, those are answered with 504 `timeout`. It ends later, and until then its context is `busy`.
 - **`email`** is not used, and is not an error.
 - **Each connection is for one request.** The service closes it after the answer. So no client sends a call on one that is just being closed, and then does not know whether the call arrived.
 - **Further errors:** 404 `not_found` and 405 `wrong_method` for other paths and methods, and 408 `timeout` for a request that did not arrive in time.
@@ -276,6 +279,7 @@ They are settings of the service. A call can only ask for less.
 | What a client sends | 1 MB for a source, 16 MB for one included file, 24 MB for a whole request, with at most 10,000 values, as each takes much more memory than its text. More is `too_large` |
 | Headers of a request | 16 KB, within 5 s |
 | The whole request | Within 60 s. At most 4 are read at once, and others wait |
+| Requests of all calls that run, together | 64 MB, as they hold their sources until they end, also if the client is gone. A call that has no room is `busy`, and was not carried out. A call that only repeats another needs no room |
 | Connections at once | 200. Others wait |
 | Contexts, sessions, jobs at once | 8, 4, 4 |
 | All together | Memory and processor of all jobs and sessions, by default three quarters of what the machine has. The service itself is in another group, with a higher `cpu.weight`, so that it can always answer |
@@ -286,7 +290,7 @@ They are settings of the service. A call can only ask for less.
 - **A file:** the starter sets `RLIMIT_FSIZE` to 16 MB, which no program can raise again [T]. One that goes on writing is ended by the signal `SIGXFSZ`. A program can send that signal to itself, and then the limit is named as well. If a child wrote the file, as the linker below `cc`, only its own message tells
 - **Output:** the service ends the program when more than 1 MB has come. One that ended by itself just before that was seen keeps its own end, and `notes` names the limit
 
-**If there is no room for a context,** the one that was not used for the longest time is ended, if that is over 10 minutes. Its next call gets `no_such_context`. Otherwise a client that crashed would block the next one for 2 hours. **If there is no room for a session,** the same rule ends only a session: its context and build folder stay, and its next call gets `invalid_session`. If there is none to end, the answer is `busy`. It is also `busy`, at once, if 4 jobs are running.
+**If there is no room for a context,** the answer is `busy`. *Not built yet:* the one that was not used for the longest time is ended, if that is over 10 minutes. Its next call gets `no_such_context`. Otherwise a client that crashed would block the next one for 2 hours. **If there is no room for a session,** the same rule ends only a session: its context and build folder stay, and its next call gets `invalid_session`. If there is none to end, the answer is `busy`. It is also `busy`, at once, if 4 jobs are running.
 
 **Limits for all processes of a job or session together need a control group.** The service makes them itself, below one that `systemd` hands to it (`Delegate=yes`). It has to be in a group of its own below that one (`DelegateSubgroup=`), or it cannot pass on the limits [T]. This works in a unit of the user and in one of the system [T]. Nor may it write the limits of the unit's own group, which belong to `systemd` [V]. So the limits for all together are on a group `work` below it:
 
