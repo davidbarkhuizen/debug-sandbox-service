@@ -49,9 +49,12 @@ jobs:
       - run: sudo apt-get update && sudo apt-get install -y bubblewrap gcc libc6-dev shellcheck
         # Usually 15 s.
         timeout-minutes: 3
-      - run: shellcheck systemd/test.sh tests/run.sh tests/programs/*.sh
+      - run: shellcheck systemd/*.sh tests/run.sh tests/programs/*.sh
       - run: mkdir target && cargo test --locked --no-run --color never 2>&1 | tee target/built
         working-directory: /srv/debug-sandbox-service
+      # Takes 7 s. A part of the next step that hangs must end it.
+      - run: sudo CI=true systemd/limit-test.sh
+        timeout-minutes: 1
       - run: sudo CI=true /srv/debug-sandbox-service/systemd/test.sh
 
   oldest-rust:
