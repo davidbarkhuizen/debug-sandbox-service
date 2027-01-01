@@ -9,6 +9,8 @@ description = "Builds, runs and debugs native programs in a sandbox, over HTTP"
 publish = false
 
 [dependencies]
+# Files arrive as text.
+base64 = "0.23"
 # Marks files that the service itself inherited, so that no sandbox gets them.
 # It needs `unsafe`, which stays there.
 close_fds = "0.3.2"

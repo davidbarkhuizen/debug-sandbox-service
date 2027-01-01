@@ -2,6 +2,9 @@
 
 use serde_json::{Map, Value, json};
 
+use super::arguments::{Argument, Arguments, Kind};
+use super::python::PYTHON;
+
 use crate::VERSION;
 use crate::errors::Error;
 use crate::files::Folder;
@@ -24,9 +27,7 @@ pub struct Toolbox {
 pub struct Tool {
     pub name: &'static str,
     pub description: &'static str,
-    /// The JSON schema of each argument.
-    pub arguments: fn() -> Value,
-    pub required: &'static [&'static str],
+    pub arguments: &'static [Argument],
     /// It starts programs of a client or moves one on, so the user is asked.
     pub runs: bool,
     /// It starts a sandbox, and there are only so many at once.
@@ -41,8 +42,8 @@ pub struct Tool {
 /// What a call gets.
 #[derive(Debug)]
 pub struct Work<'a> {
-    pub arguments: &'a Map<String, Value>,
-    /// The files of the context.
+    pub arguments: Arguments<'a>,
+    /// The program of the context: the files that its programs see.
     pub folder: &'a mut Folder,
     /// A tool has to end soon after it was asked to stop. Its answer does not
     /// count then.
@@ -57,8 +58,8 @@ pub struct Answer {
     pub notes: Vec<String>,
 }
 
-/// All that the service has. There is no tool yet.
-pub const TOOLBOXES: &[Toolbox] = &[];
+/// All that the service has.
+pub const TOOLBOXES: &[Toolbox] = &[PYTHON];
 
 pub fn find(toolboxes: &'static [Toolbox], name: &str) -> Option<&'static Tool> {
     let mut all = toolboxes.iter().flat_map(|toolbox| toolbox.tools);
@@ -91,14 +92,26 @@ impl Tool {
         if self.runs {
             uses["runs"] = true.into();
         }
+        let is_files = |argument: &&Argument| matches!(argument.kind, Kind::Files);
+        let files = self.arguments.iter().filter(is_files);
+        let files: Vec<_> = files.map(|argument| argument.name).collect();
+        if !files.is_empty() {
+            uses["files"] = files.into();
+        }
+        let properties = self.arguments.iter();
+        let properties: Map<_, _> = properties
+            .map(|argument| (argument.name.to_owned(), argument.to_json()))
+            .collect();
+        let required = self.arguments.iter().filter(|argument| argument.required);
+        let required: Vec<_> = required.map(|argument| argument.name).collect();
         json!({
             "name": self.name,
             "box": toolbox,
             "description": self.description,
             "parameters": {
                 "type": "object",
-                "properties": (self.arguments)(),
-                "required": self.required,
+                "properties": properties,
+                "required": required,
             },
             "uses": uses,
             "seconds": self.seconds,

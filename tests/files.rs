@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use common::folder;
-use debug_sandbox_service::files::{Error, Home, is_name};
+use debug_sandbox_service::files::{Error, Home, is_name, is_path};
 use rustix::fs::{FlockOperation, flock};
 
 const MARK: &str = "made-by-debug-sandbox-service";
@@ -85,6 +85,14 @@ fn what_an_earlier_service_left_is_deleted_and_nothing_else() {
     let inner = old.join("a".repeat(32));
     symlink(victim.path(), inner.join("link")).expect("a link");
     symlink(victim.path().join("precious"), inner.join("file")).expect("a link");
+    // The same in folders of a program, as deep as they can be.
+    let mut deep = inner;
+    for _ in 0..9 {
+        deep.push("deep");
+        make_folder(&deep);
+        fs::write(deep.join("seven"), "content").expect("a file");
+        symlink(victim.path(), deep.join("link")).expect("a link");
+    }
 
     let mut others = Vec::new();
     // A link to a folder that looks like one of a service.
@@ -133,12 +141,23 @@ fn what_the_service_did_not_make_stays() {
     fs::write(first.join("notes"), "precious").expect("a file");
     let second = left_behind(parent.path(), 'b');
     let inner = second.join("b".repeat(32));
-    make_folder(&inner.join("deeper"));
-    fs::write(inner.join("deeper/notes"), "precious").expect("a file");
+    // Such a name has no folder of a client, and such a mode none of the service.
+    make_folder(&inner.join(".deeper"));
+    fs::write(inner.join(".deeper/notes"), "precious").expect("a file");
+    let open = left_behind(parent.path(), 'c');
+    let open = open.join("c".repeat(32)).join("open");
+    make_folder(&open);
+    fs::write(open.join("notes"), "precious").expect("a file");
+    fs::set_permissions(&open, Permissions::from_mode(0o755)).expect("a mode");
 
     for _ in 0..2 {
         let _home = Home::new(parent.path()).expect("a folder");
-        for path in [first.join("notes"), inner.join("deeper/notes")] {
+        let paths = [
+            first.join("notes"),
+            inner.join(".deeper/notes"),
+            open.join("notes"),
+        ];
+        for path in paths {
             assert_eq!(fs::read(path).expect("it is there"), b"precious");
         }
         // So that a later service can go on, once it is gone.
@@ -229,7 +248,6 @@ fn names_are_plain() {
         "..",
         "../a",
         "/a",
-        "a/b",
         ".unfinished",
         "-o",
         "a b",
@@ -278,4 +296,140 @@ fn a_folder_has_a_size() {
     work.write("d", &large).expect("room");
     work.write("d", b"").expect("room");
     work.write("e", b"1").expect("room");
+}
+
+/// All files under a folder, with their paths in it, in order.
+fn files(folder: &Path) -> Vec<String> {
+    let mut all = Vec::new();
+    let mut open = vec![folder.to_owned()];
+    while let Some(next) = open.pop() {
+        for path in folders(&next) {
+            if path.is_dir() {
+                assert_eq!(fs::metadata(&path).expect("it").mode() & 0o7777, 0o700);
+                open.push(path);
+            } else {
+                let path = path.strip_prefix(folder).expect("in it");
+                all.push(path.to_str().expect("UTF-8").to_owned());
+            }
+        }
+    }
+    all.sort();
+    all
+}
+
+#[test]
+fn paths_stay_in_the_folder() {
+    let deepest = ["a"; 10].join("/");
+    for path in ["a", "shop/cart.py", "a/b/c", &deepest] {
+        assert!(is_path(path), "{path}");
+    }
+    let parent = public();
+    let home = Home::new(parent.path()).expect("a folder");
+    let mut work = home.folder().expect("a folder");
+    for path in [
+        "",
+        "/",
+        "/a",
+        "a/",
+        "a//b",
+        "a/../b",
+        "../a",
+        "a/..",
+        "a/./b",
+        "a/.b",
+        "a/-b",
+        "a\\b/c d",
+        "a/b\0",
+        &format!("{deepest}/a"),
+    ] {
+        assert!(!is_path(path), "{path:?}");
+        // Also one that is good is not written then.
+        let files = [("good", &b""[..]), (path, b"")];
+        assert!(matches!(work.put(&files, false), Err(Error::Name)));
+    }
+    assert_eq!(files(work.path()), [""; 0]);
+
+    work.put(&[("a/b/c", b"1"), (&deepest, b"2"), ("a/d", b"3")], false)
+        .expect("files");
+    let all = ["a/a/a/a/a/a/a/a/a/a", "a/b/c", "a/d"];
+    assert_eq!(files(work.path()), all);
+    assert_eq!(work.names().collect::<Vec<_>>(), all);
+    assert_eq!(fs::read(work.path().join("a/b/c")).expect("it"), b"1");
+    let path = work.path().to_owned();
+    drop(work);
+    assert!(!path.exists());
+}
+
+/// Somebody put a link in the place of a folder: nothing is written through it.
+#[test]
+fn a_link_is_no_way_out() {
+    let (parent, victim) = (public(), folder());
+    fs::set_permissions(victim.path(), Permissions::from_mode(0o700)).expect("a mode");
+    let home = Home::new(parent.path()).expect("a folder");
+    let mut work = home.folder().expect("a folder");
+    symlink(victim.path(), work.path().join("shop")).expect("a link");
+    assert!(matches!(
+        work.write("shop/cart.py", b""),
+        Err(Error::Failed(_))
+    ));
+    work.put(&[("main.py", b"")], true).expect("empty");
+    assert!(victim.path().exists());
+    assert_eq!(files(work.path()), ["main.py"]);
+    assert_eq!(files(victim.path()), [""; 0]);
+}
+
+#[test]
+fn files_are_put_all_or_none() {
+    let parent = public();
+    let home = Home::new(parent.path()).expect("a folder");
+    let mut work = home.folder().expect("a folder");
+    work.put(&[("shop/cart.py", b"1"), ("main.py", b"2")], false)
+        .expect("files");
+    let large = vec![0; 16_000_001];
+    let half = &large[1..];
+    let is_conflict =
+        |result, path: &str| matches!(result, Err(Error::Conflict(both)) if both == path);
+    for start_empty in [false, true] {
+        let mut put = |files: &[(&str, &[u8])]| work.put(files, start_empty);
+        assert!(matches!(
+            put(&[("a", b""), ("b", &large)]),
+            Err(Error::TooLarge)
+        ));
+        let much = [
+            ("a", half),
+            ("b", half),
+            ("c", half),
+            ("d", half),
+            ("e", b"1"),
+        ];
+        assert!(matches!(put(&much), Err(Error::Full)));
+        assert!(is_conflict(put(&[("a", b""), ("a/b/c", b"")]), "a"));
+        assert!(is_conflict(put(&[("a/b/c", b""), ("a/b", b"")]), "a/b"));
+    }
+    // Also with files that are there.
+    assert!(is_conflict(work.write("shop", b""), "shop"));
+    assert!(is_conflict(work.write("main.py/a", b""), "main.py"));
+    assert_eq!(files(work.path()), ["main.py", "shop/cart.py"]);
+    // Names that only begin alike are none.
+    work.write("shop.py", b"").expect("a file");
+
+    work.put(&[("shop", b"3")], true).expect("a file");
+    assert_eq!(files(work.path()), ["shop"]);
+    assert_eq!(work.names().collect::<Vec<_>>(), ["shop"]);
+}
+
+#[test]
+fn a_folder_has_a_number_of_files() {
+    let parent = public();
+    let home = Home::new(parent.path()).expect("a folder");
+    let mut work = home.folder().expect("a folder");
+    let names: Vec<_> = (0..501).map(|number| format!("a/{number}")).collect();
+    let all: Vec<_> = names.iter().map(|name| (&**name, &b""[..])).collect();
+    assert!(matches!(work.put(&all, false), Err(Error::Full)));
+    work.put(&all[..500], false).expect("room");
+    assert!(matches!(work.write("b", b""), Err(Error::Full)));
+    work.write("a/7", b"new")
+        .expect("it takes the place of another");
+    work.put(&all[1..], true).expect("room");
+    assert_eq!(files(work.path()).len(), 500);
 }

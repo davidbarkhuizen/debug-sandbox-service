@@ -16,6 +16,7 @@ use std::time::{Duration, Instant};
 use debug_sandbox_service::contexts::{ANSWER, Limits};
 use debug_sandbox_service::errors::Error;
 use debug_sandbox_service::http::Patience;
+use debug_sandbox_service::tools::arguments::{Argument, Kind};
 use debug_sandbox_service::tools::table::{Answer, Tool, Toolbox, Work};
 use here::Here;
 use http::{Client, Reply, body, new_id, read};
@@ -44,9 +45,9 @@ const TOOLBOXES: &[Toolbox] = &[Toolbox {
             ..tool("job", |work| {
                 begin(work);
                 work.stop.wait(time(work));
-                match work.arguments.get("panic") {
-                    Some(_) => panic!("as it should"),
-                    None => Ok(files(work)),
+                match work.arguments.flag("panic") {
+                    true => panic!("as it should"),
+                    false => Ok(files(work)),
                 }
             })
         },
@@ -74,12 +75,27 @@ const TOOLBOXES: &[Toolbox] = &[Toolbox {
     ],
 }];
 
+const fn argument(name: &'static str, kind: Kind) -> Argument {
+    Argument {
+        name,
+        description: "For a test",
+        kind,
+        required: false,
+    }
+}
+
+const ARGUMENTS: &[Argument] = &[
+    argument("name", Kind::Text(100)),
+    argument("ms", Kind::Number(0, 1_000_000)),
+    argument("more", Kind::Text(10_000)),
+    argument("panic", Kind::Flag),
+];
+
 const fn tool(name: &'static str, call: fn(&mut Work) -> Result<Answer, Error>) -> Tool {
     Tool {
         name,
         description: "For a test",
-        arguments: || json!({}),
-        required: &[],
+        arguments: ARGUMENTS,
         runs: true,
         job: false,
         needs: &[],
@@ -89,7 +105,7 @@ const fn tool(name: &'static str, call: fn(&mut Work) -> Result<Answer, Error>) 
 }
 
 fn begin(work: &mut Work) {
-    let name = work.arguments["name"].as_str().expect("a name");
+    let name = work.arguments.text("name").expect("a name");
     *DONE
         .lock()
         .expect("no panic")
@@ -99,12 +115,7 @@ fn begin(work: &mut Work) {
 }
 
 fn time(work: &Work) -> Duration {
-    Duration::from_millis(
-        work.arguments
-            .get("ms")
-            .and_then(Value::as_u64)
-            .unwrap_or(0),
-    )
+    Duration::from_millis(work.arguments.number("ms").unwrap_or(0))
 }
 
 /// Says how many files there are, which are as many as calls so far.

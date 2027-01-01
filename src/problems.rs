@@ -156,8 +156,7 @@ mod tests {
         Tool {
             name,
             description: "For a test",
-            arguments: || serde_json::json!({}),
-            required: &[],
+            arguments: &[],
             runs: false,
             job: false,
             needs,

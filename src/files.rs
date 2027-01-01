@@ -17,6 +17,8 @@ use rustix::fs::{
 use rustix::io::Errno;
 use rustix::rand::{GetRandomFlags, getrandom};
 
+use crate::sandbox::LARGEST;
+
 /// How the names of the folders of all services begin. 32 hexadecimal digits
 /// follow.
 const PREFIX: &str = "debug-sandbox-service-";
@@ -27,8 +29,14 @@ const MARK: &str = "made-by-debug-sandbox-service";
 /// Hidden, so that no name of a client can be the same.
 const UNFINISHED: &str = ".unfinished";
 
-/// All files of one build folder together: 64 MB.
-const ROOM: u64 = 64_000_000;
+/// All files of one folder together: 64 MB.
+pub const ROOM: u64 = 64_000_000;
+
+/// The most files of one folder.
+pub const FILES: usize = 500;
+
+/// The most parts of a path, so that deleting has an end.
+const DEPTH: usize = 10;
 
 /// The names that a client can give to files: 1 to 100 letters, digits, `.`, `_`
 /// and `-`, beginning with a letter, a digit or `_`. So none is a path, or an
@@ -40,6 +48,12 @@ pub fn is_name(name: &str) -> bool {
         && name
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || b"._-".contains(&byte))
+}
+
+/// The paths that a client can give to files of a folder: up to 10 names by
+/// [`is_name`], with `/` between them. So none leads out of it.
+pub fn is_path(path: &str) -> bool {
+    path.split('/').all(is_name) && path.split('/').count() <= DEPTH
 }
 
 /// The folder of this service. It is deleted when this is dropped, with all
@@ -111,10 +125,14 @@ impl Drop for Home {
 /// Why a file was not written.
 #[derive(Debug)]
 pub enum Error {
-    /// See [`is_name`].
+    /// See [`is_path`].
     Name,
-    /// There is no room for it in the folder.
+    /// More than [`LARGEST`].
+    TooLarge,
+    /// There is no room for it in the folder: [`ROOM`] and [`FILES`].
     Full,
+    /// This path would be both a file and a folder.
+    Conflict(String),
     Failed(io::Error),
 }
 
@@ -124,7 +142,7 @@ impl From<Errno> for Error {
     }
 }
 
-/// A folder with files that have names by [`is_name`]. It is deleted when this
+/// A folder with files that have paths by [`is_path`]. It is deleted when this
 /// is dropped.
 #[derive(Debug)]
 pub struct Folder {
@@ -141,22 +159,56 @@ impl Folder {
         &self.path
     }
 
-    /// The names of the files, in order.
+    /// The paths of the files, in order.
     pub fn names(&self) -> impl Iterator<Item = &str> {
         self.sizes.keys().map(String::as_str)
     }
 
-    /// Writes a file. It takes the place of an old one in one step, so nobody
-    /// sees a half of it, and a program that has the old one open keeps it.
-    pub fn write(&mut self, name: &str, content: &[u8]) -> Result<(), Error> {
-        if !is_name(name) {
-            return Err(Error::Name);
+    /// Writes one file.
+    pub fn write(&mut self, path: &str, content: &[u8]) -> Result<(), Error> {
+        self.put(&[(path, content)], false)
+    }
+
+    /// Writes files, after deleting all others if this is to `start_empty`. If
+    /// one of them is not possible, none is written and none deleted.
+    pub fn put(&mut self, files: &[(&str, &[u8])], start_empty: bool) -> Result<(), Error> {
+        let mut sizes = match start_empty {
+            true => BTreeMap::new(),
+            false => self.sizes.clone(),
+        };
+        for (path, content) in files {
+            if !is_path(path) {
+                return Err(Error::Name);
+            }
+            if content.len() > LARGEST as usize {
+                return Err(Error::TooLarge);
+            }
+            sizes.insert((*path).to_owned(), content.len() as u64);
         }
-        let size = content.len() as u64;
-        let others = self.sizes.iter().filter(|(other, _)| *other != name);
-        if others.map(|(_, size)| size).sum::<u64>() + size > ROOM {
+        if sizes.len() > FILES || sizes.values().sum::<u64>() > ROOM {
             return Err(Error::Full);
         }
+        for path in sizes.keys() {
+            let mut above = path.match_indices('/').map(|(end, _)| &path[..end]);
+            if let Some(both) = above.find(|folder| sizes.contains_key(*folder)) {
+                return Err(Error::Conflict(both.to_owned()));
+            }
+        }
+
+        if start_empty {
+            delete_all(&self.folder, DEPTH).map_err(Error::Failed)?;
+            self.sizes.clear();
+        }
+        for (path, content) in files {
+            self.write_one(path, content)?;
+            self.sizes.insert((*path).to_owned(), content.len() as u64);
+        }
+        Ok(())
+    }
+
+    /// The file takes the place of an old one in one step, so nobody sees a half
+    /// of it, and a program that has the old one open keeps it.
+    fn write_one(&self, path: &str, content: &[u8]) -> Result<(), Error> {
         // Left only if writing failed before.
         match unlinkat(&self.folder, UNFINISHED, AtFlags::empty()) {
             Ok(()) | Err(Errno::NOENT) => {}
@@ -168,8 +220,18 @@ impl Folder {
         let mut file = File::from(create(&self.folder, UNFINISHED, mode)?);
         file.write_all(content).map_err(Error::Failed)?;
         drop(file);
-        renameat(&self.folder, UNFINISHED, &self.folder, name)?;
-        self.sizes.insert(name.to_owned(), size);
+
+        let mut folder = self.folder.try_clone().map_err(Error::Failed)?;
+        let mut rest = path;
+        while let Some((name, more)) = rest.split_once('/') {
+            match mkdirat(&folder, name, Mode::RWXU) {
+                Ok(()) | Err(Errno::EXIST) => {}
+                Err(error) => return Err(error.into()),
+            }
+            folder = open_own(&folder, name).map_err(Error::Failed)?;
+            rest = more;
+        }
+        renameat(&self.folder, UNFINISHED, &folder, rest)?;
         Ok(())
     }
 }
@@ -265,14 +327,26 @@ fn delete_home(parent: &OwnedFd, name: &str, folder: &OwnedFd) -> io::Result<()>
     Ok(())
 }
 
-/// Deletes a folder with files. A link in it is deleted, and not what it leads
-/// to. The service makes no folders in it, so one that is there stays.
+/// Deletes a folder that [`Home::folder`] made.
 fn delete_folder(home: &OwnedFd, name: &str) -> io::Result<()> {
-    let folder = open_own(home, name)?;
-    for file in names(&folder)? {
-        unlinkat(&folder, &file, AtFlags::empty())?;
-    }
+    delete_all(&open_own(home, name)?, DEPTH)?;
     unlinkat(home, name, AtFlags::REMOVEDIR)?;
+    Ok(())
+}
+
+/// Deletes what is in a folder, and folders in it up to so many parts of a path.
+/// A link is deleted, and not what it leads to. A folder that the service cannot
+/// have made stays: one with another name, or that is not for this account alone.
+fn delete_all(folder: &OwnedFd, parts: usize) -> io::Result<()> {
+    for name in names(folder)? {
+        match unlinkat(folder, &name, AtFlags::empty()) {
+            Err(Errno::ISDIR) if parts > 1 && is_name(&name) => {
+                delete_all(&open_own(folder, &name)?, parts - 1)?;
+                unlinkat(folder, &name, AtFlags::REMOVEDIR)?;
+            }
+            deleted => deleted?,
+        }
+    }
     Ok(())
 }
 

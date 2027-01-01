@@ -21,6 +21,7 @@ use crate::files::{Folder, Home};
 use crate::log::log;
 use crate::problems::JOBS;
 use crate::stop::Stop;
+use crate::tools::arguments::Arguments;
 use crate::tools::table::{Tool, Work};
 
 #[derive(Clone, Copy, Debug)]
@@ -299,12 +300,16 @@ impl Context {
             // The context ended before this began.
             None => Err(stopped()),
             Some(folder) => {
-                let mut work = Work {
-                    arguments: &order.arguments,
-                    folder,
-                    stop,
+                let call = || {
+                    let arguments = Arguments::new(order.tool.arguments, &order.arguments)?;
+                    let mut work = Work {
+                        arguments,
+                        folder,
+                        stop,
+                    };
+                    (order.tool.call)(&mut work)
                 };
-                let result = catch_unwind(AssertUnwindSafe(|| (order.tool.call)(&mut work)));
+                let result = catch_unwind(AssertUnwindSafe(call));
                 result.unwrap_or_else(|_| Err(internal(())))
             }
         };
@@ -339,16 +344,13 @@ mod tests {
     use std::fs::Permissions;
     use std::os::unix::fs::PermissionsExt;
 
-    use serde_json::json;
-
     use super::*;
     use crate::tools::table::Answer;
 
     const TOOL: Tool = Tool {
         name: "trial",
         description: "For a test",
-        arguments: || json!({}),
-        required: &[],
+        arguments: &[],
         runs: true,
         job: false,
         needs: &[],
