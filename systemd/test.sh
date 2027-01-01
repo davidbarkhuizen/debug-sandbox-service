@@ -104,6 +104,8 @@ for one in limits sandbox starter refused output ending run_python check_python 
         Type=oneshot Restart=no TimeoutStartSec=120 "ReadWritePaths=$PWD/target/tmp" \
         "Environment=CI=true FLOODS=1 NEEDS_GROUPS=1 HOME=$CACHE/somebody CARGO_MANIFEST_DIR=$PWD"
     systemctl daemon-reload
+    # Or systemd refuses a start after five others within 10 seconds.
+    systemctl reset-failed $NAME.service
     since=$(date +%s.%N)
     if systemctl start $NAME.service; then good=1; else good=; fi
     journalctl --sync
