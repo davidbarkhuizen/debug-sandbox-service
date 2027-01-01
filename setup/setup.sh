@@ -121,6 +121,12 @@ export DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=a
 apt-get -qq update
 apt-get -qq -y upgrade
 apt-get -qq -y install "${PACKAGES[@]}"
+# An update of systemd starts it anew, and it does not answer for a moment.
+for try in {1..30}; do
+    if systemctl show --property Version >/dev/null 2>&1; then break; fi
+    ((try < 30)) || stop "systemd does not answer. Restart the machine, and run this again"
+    sleep 1
+done
 systemctl enable --quiet --now ssh.socket 2>/dev/null || systemctl enable --quiet --now ssh.service
 
 say "Accounts"

@@ -7,6 +7,11 @@ cd "$(dirname "$0")"
     exit 2
 }
 
+# The machines of CI have much that a clean one has not. These take long to update, or fail
+# while systemd starts anew.
+apt-get -qq -y purge 'php*' firefox google-chrome-stable microsoft-edge-stable azure-cli \
+    >/dev/null || apt-get -qq -y purge 'php*' >/dev/null
+
 # Nothing is changed if something is wrong.
 for wrong in "" "--clients nonsense --yes" "--clients 10.99.0.1/24 --yes" "--what"; do
     # shellcheck disable=SC2086
