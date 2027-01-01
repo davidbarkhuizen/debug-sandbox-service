@@ -321,6 +321,19 @@ fn a_second_starter_does_nothing() {
     assert!(outcome.output.is_empty());
 }
 
+/// It ends all processes that it can reach, so outside it must not even begin.
+#[test]
+fn the_starter_does_nothing_outside() {
+    let output = Command::new(env!("CARGO_BIN_EXE_debug-sandbox-service"))
+        .arg("starter")
+        .stdin(Stdio::null())
+        .output()
+        .expect("it starts");
+    assert_eq!(output.status.code(), Some(1));
+    let message = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(message, "starter: this runs only in a sandbox\n");
+}
+
 /// Only in CI, where systemd-coredump is the handler: the journal says each time
 /// that it ran. The folder of what it kept would prove nothing, as it also runs
 /// and keeps nothing.
