@@ -14,12 +14,14 @@ use signal_hook::iterator::Signals;
 
 use crate::VERSION;
 use crate::clients::Place;
+use crate::clock::Clock;
 use crate::contexts::{Contexts, Limits};
 use crate::files::Home;
 use crate::http::{self, Patience, Secret};
 use crate::log::{log, only_places_of_panics};
+use crate::problems::{Machine, Problems, is_installed};
 use crate::sandbox::groups::{self, Groups};
-use crate::sandbox::{BWRAP, Spawner};
+use crate::sandbox::{BWRAP, Ended, Order, Spawner};
 use crate::tools::table::{NAME, TOOLBOXES};
 
 /// When this is dropped, all sandboxes end, and then the folder is deleted. If
@@ -27,7 +29,7 @@ use crate::tools::table::{NAME, TOOLBOXES};
 #[derive(Debug)]
 pub struct Service {
     // The order counts: no program may run any more when its folder goes.
-    pub spawner: Spawner,
+    pub spawner: Arc<Spawner>,
     pub home: Arc<Home>,
 }
 
@@ -39,7 +41,7 @@ impl Service {
         // the folder that is deleted next.
         let groups = Groups::new("work", groups::Limits::of_machine()?)?;
         let home = Arc::new(Home::new(parent)?);
-        let spawner = Spawner::new(Path::new(BWRAP), starter, groups)?;
+        let spawner = Arc::new(Spawner::new(Path::new(BWRAP), starter, groups)?);
         Ok(Service { spawner, home })
     }
 }
@@ -81,6 +83,14 @@ pub fn serve(port: Option<u16>) -> io::Result<()> {
         .enable_time()
         .build()?;
 
+    // Clients find the service only when this is known.
+    let (spawner, home) = (Arc::downgrade(&service.spawner), service.home.clone());
+    // Without it, the service is ending, and nobody asks any more.
+    let problems = Problems::new(move || {
+        let spawner = spawner.upgrade();
+        spawner.map_or_else(Vec::new, |spawner| problems_here(&spawner, &home))
+    });
+
     let secret = Secret::new()?;
     let announced = place.announce(port, &secret)?;
     log(format_args!("{NAME} {VERSION} at http://127.0.0.1:{port}"));
@@ -95,13 +105,47 @@ pub fn serve(port: Option<u16>) -> io::Result<()> {
         drop(announced);
     };
     let patience = Patience::default();
-    let contexts = Contexts::new(service.home.clone(), Limits::default());
-    let serving = http::serve(listener, &secret, TOOLBOXES, contexts, patience, stop);
+    let contexts = Contexts::new(service.home.clone(), Limits::default(), Clock::default());
+    let serving = http::serve(
+        listener, &secret, TOOLBOXES, contexts, problems, patience, stop,
+    );
     let result = runtime.block_on(serving);
     // All contexts have ended, or never will by themselves.
     runtime.shutdown_timeout(Duration::from_secs(1));
     drop(service);
     result
+}
+
+/// What does not work, or not well, on this machine.
+pub fn problems_here(spawner: &Spawner, home: &Home) -> Vec<String> {
+    let works = try_sandbox(spawner, home);
+    if let Err(why) = &works {
+        log(format_args!("no sandbox can be made: {why}"));
+    }
+    Machine::look(works.is_ok()).problems(TOOLBOXES, is_installed)
+}
+
+/// Whether a program of the system runs in a sandbox. If not, this says why, in
+/// words of the service, of `bwrap` or of Linux.
+fn try_sandbox(spawner: &Spawner, home: &Home) -> Result<(), String> {
+    let folder = home.folder().map_err(|error| error.to_string())?;
+    let order = Order {
+        work: folder.path().to_owned(),
+        program: "/usr/bin/true".into(),
+        arguments: Vec::new(),
+        environment: Vec::new(),
+        limits: groups::Limits::ONE,
+        build: None,
+    };
+    let sandbox = spawner.start(order).map_err(|error| error.to_string())?;
+    match sandbox.run(b"", Duration::from_secs(10)) {
+        Ok(outcome) if outcome.ended == Ended::Exit(0) => Ok(()),
+        Ok(outcome) => Err(format!(
+            "a program in the sandbox ended: {:?}",
+            outcome.ended
+        )),
+        Err(error) => Err(error.to_string()),
+    }
 }
 
 /// The port on `127.0.0.1`. No setting leads to another address.

@@ -90,6 +90,8 @@ pub struct Calls {
     answers: VecDeque<Id>,
     size: usize,
     running: Option<Id>,
+    /// When a client last asked for something here, or a call ended.
+    used: Instant,
     /// The context has ended, so nothing new begins.
     ended: bool,
 }
@@ -102,7 +104,7 @@ pub enum Known {
 }
 
 impl Calls {
-    pub fn new(memory: Memory) -> Calls {
+    pub fn new(memory: Memory, now: Instant) -> Calls {
         Calls {
             memory,
             all: HashMap::new(),
@@ -110,8 +112,31 @@ impl Calls {
             answers: VecDeque::new(),
             size: 0,
             running: None,
+            used: now,
             ended: false,
         }
+    }
+
+    /// A client asks for something.
+    pub fn use_at(&mut self, now: Instant) {
+        self.used = now;
+    }
+
+    /// Since when nobody has used this. `None` while a call runs, as its client
+    /// waits for it.
+    pub fn unused_since(&self) -> Option<Instant> {
+        self.running.is_none().then_some(self.used)
+    }
+
+    /// Ends the context if it was not used for so long. Nothing can come between
+    /// looking and ending.
+    pub fn close_if_unused(&mut self, time: Duration, now: Instant) -> bool {
+        let since = self.unused_since();
+        let is_old = since.is_some_and(|since| now.duration_since(since) >= time);
+        if is_old {
+            self.close();
+        }
+        is_old
     }
 
     /// Whether this call came before. `content` stands for all that it wants.
@@ -195,6 +220,7 @@ impl Calls {
         let Some(id) = self.running.take() else {
             return;
         };
+        self.used = now;
         let Some(Call::Running {
             content, answer, ..
         }) = self.all.remove(&id)
@@ -307,7 +333,7 @@ mod tests {
     #[test]
     fn answers_go_when_they_are_old_or_too_large_but_never_the_last() {
         let start = Instant::now();
-        let mut calls = Calls::new(MEMORY);
+        let mut calls = Calls::new(MEMORY, start);
         assert_eq!(call(&mut calls, 1, 60, start), Ok(()));
         assert_eq!(call(&mut calls, 2, 30, start), Ok(()));
         assert_eq!((found(&calls, 1), found(&calls, 2)), ("answer", "answer"));
@@ -315,7 +341,7 @@ mod tests {
         let all = [1, 2, 3].map(|id| found(&calls, id));
         assert_eq!(all, ["answer_lost", "answer_lost", "answer"]);
 
-        let mut calls = Calls::new(MEMORY);
+        let mut calls = Calls::new(MEMORY, start);
         assert_eq!(call(&mut calls, 1, 1, start), Ok(()));
         let later = start + MEMORY.time - Duration::from_secs(1);
         assert_eq!(call(&mut calls, 2, 1, later), Ok(()));
@@ -330,7 +356,7 @@ mod tests {
     #[test]
     fn a_call_is_not_forgotten_too_soon() {
         let start = Instant::now();
-        let mut calls = Calls::new(MEMORY);
+        let mut calls = Calls::new(MEMORY, start);
         assert!(calls.stop(1, start).is_ok());
         for id in 2..5 {
             assert_eq!(call(&mut calls, id, 1, start), Ok(()));
@@ -348,9 +374,32 @@ mod tests {
     }
 
     #[test]
+    fn a_context_with_a_call_is_not_unused() {
+        let start = Instant::now();
+        let hour = Duration::from_secs(3600);
+        let mut calls = Calls::new(MEMORY, start);
+        assert!(!calls.close_if_unused(hour, start + hour / 2));
+        // A call that begins just before the context would have been ended.
+        calls.begin(1, 0, Arc::new(Stop::new().expect("a stop")));
+        assert!(!calls.close_if_unused(hour, start + 2 * hour));
+        assert_eq!(calls.unused_since(), None);
+        // The time counts from its end.
+        calls.end(reply(1), start + 2 * hour);
+        assert!(!calls.close_if_unused(hour, start + 3 * hour - Duration::from_secs(1)));
+        calls.use_at(start + 3 * hour);
+        assert!(!calls.close_if_unused(hour, start + 4 * hour - Duration::from_secs(1)));
+        assert!(calls.close_if_unused(hour, start + 4 * hour));
+        // And one just after that.
+        assert_eq!(
+            call(&mut calls, 2, 1, start + 4 * hour),
+            Err("no_such_context")
+        );
+    }
+
+    #[test]
     fn nothing_begins_after_the_end() {
         let now = Instant::now();
-        let mut calls = Calls::new(MEMORY);
+        let mut calls = Calls::new(MEMORY, now);
         assert_eq!(call(&mut calls, 1, 1, now), Ok(()));
         let stop = Arc::new(Stop::new().expect("a stop"));
         calls.begin(2, 0, stop.clone());
@@ -373,7 +422,7 @@ mod tests {
     #[test]
     fn only_one_runs() {
         let now = Instant::now();
-        let mut calls = Calls::new(MEMORY);
+        let mut calls = Calls::new(MEMORY, now);
         let stop = Arc::new(Stop::new().expect("a stop"));
         let later = calls.begin(1, 0, stop.clone());
         assert_eq!(calls.has_room(now).map_err(|error| error.code), Err("busy"));

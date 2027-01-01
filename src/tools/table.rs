@@ -29,6 +29,10 @@ pub struct Tool {
     pub required: &'static [&'static str],
     /// It starts programs of a client or moves one on, so the user is asked.
     pub runs: bool,
+    /// It starts a sandbox, and there are only so many at once.
+    pub job: bool,
+    /// The programs of the system without which it does not work.
+    pub needs: &'static [&'static str],
     /// The longest that a call can take.
     pub seconds: u32,
     pub call: fn(&mut Work) -> Result<Answer, Error>,

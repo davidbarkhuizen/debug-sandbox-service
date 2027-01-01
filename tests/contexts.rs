@@ -13,7 +13,7 @@ use std::sync::Mutex;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use debug_sandbox_service::contexts::Limits;
+use debug_sandbox_service::contexts::{ANSWER, Limits};
 use debug_sandbox_service::errors::Error;
 use debug_sandbox_service::http::Patience;
 use debug_sandbox_service::tools::table::{Answer, Tool, Toolbox, Work};
@@ -39,6 +39,25 @@ const TOOLBOXES: &[Toolbox] = &[Toolbox {
             work.stop.wait(time(work));
             Ok(files(work))
         }),
+        Tool {
+            job: true,
+            ..tool("job", |work| {
+                begin(work);
+                work.stop.wait(time(work));
+                match work.arguments.get("panic") {
+                    Some(_) => panic!("as it should"),
+                    None => Ok(files(work)),
+                }
+            })
+        },
+        // Its answer does not fit between the service and a client that waits.
+        tool("large", |work| {
+            begin(work);
+            Ok(Answer {
+                text: "x".repeat(ANSWER - 1_000),
+                ..Answer::default()
+            })
+        }),
         tool("deaf", |work| {
             begin(work);
             thread::sleep(time(work));
@@ -62,6 +81,8 @@ const fn tool(name: &'static str, call: fn(&mut Work) -> Result<Answer, Error>) 
         arguments: || json!({}),
         required: &[],
         runs: true,
+        job: false,
+        needs: &[],
         seconds: 60,
         call,
     }
@@ -534,6 +555,180 @@ fn there_are_only_so_many_contexts() {
     assert_eq!(here.client.make(&all[0]).status, 200);
     assert_eq!(here.client.delete(&all[3]).status, 200);
     assert_eq!(here.client.make(&more).status, 200);
+}
+
+fn code(reply: &Reply) -> (u16, String) {
+    let (status, code) = reply.error();
+    (status, code.to_owned())
+}
+
+const SECOND: Duration = Duration::from_secs(1);
+
+#[test]
+fn an_old_context_makes_room() {
+    let here = start();
+    let room = Limits::default().room;
+    let all: Vec<_> = (0..8).map(|_| here.context()).collect();
+    let call = |context: &str| {
+        let name = new_id();
+        code(
+            &here
+                .client
+                .call("work", context, &name, &arguments(&name, NOW)),
+        )
+    };
+    let (good, gone) = ((200, String::new()), (404, "no_such_context".to_owned()));
+    let name = new_id();
+    let repeated = || {
+        let call = arguments(&name, NOW);
+        code(&here.client.call("work", &all[0], &name, &call))
+    };
+    assert_eq!(repeated(), good);
+    here.clock.move_on(room / 2);
+    // Each of these counts as using it: a call, also a repeated one, a stop, and
+    // making it again.
+    assert_eq!(repeated(), good);
+    assert_eq!(here.client.stop(&all[1], &new_id()).status, 200);
+    assert_eq!(here.client.make(&all[2]).status, 200);
+    here.clock.move_on(room / 2 - SECOND);
+    assert_eq!(here.client.make(&new_id()).error(), (429, "busy"));
+    here.clock.move_on(SECOND);
+
+    // Five are old now. One goes for each new one, and then there is no room.
+    for _ in 0..5 {
+        here.context();
+    }
+    soon("the old files are deleted", || here.folders() == 8);
+    assert_eq!(here.client.make(&new_id()).error(), (429, "busy"));
+    for old in &all[3..] {
+        assert_eq!(call(old), gone);
+    }
+    for used in &all[..3] {
+        assert_eq!(call(used), good);
+    }
+}
+
+#[test]
+fn the_oldest_goes_first_but_never_one_with_a_call() {
+    let here = start_with(Limits {
+        contexts: 3,
+        ..Limits::default()
+    });
+    let hour = Duration::from_secs(3600);
+    let (one, name) = (here.context(), new_id());
+    let running = run(&here, "work", &one, &name, LONG);
+    here.clock.move_on(SECOND);
+    let two = here.context();
+    here.clock.move_on(SECOND);
+    let three = here.context();
+    here.clock.move_on(hour);
+    let (four, five) = (here.context(), new_id());
+    let is_there = |context: &str| here.client.stop(context, &new_id()).status == 200;
+    assert!(!is_there(&two) && is_there(&three) && is_there(&four));
+
+    // If a call runs in each, none goes.
+    let others = [&three, &four].map(|context| {
+        let name = new_id();
+        run(&here, "work", context, &name, LONG)
+    });
+    here.clock.move_on(hour);
+    assert_eq!(here.client.make(&five).error(), (429, "busy"));
+    // Its time counts from the end of the call.
+    assert_eq!(here.client.stop(&one, &name).status, 200);
+    assert_eq!(read(running).expect("an answer").error(), (422, "stopped"));
+    assert_eq!(here.client.make(&five).error(), (429, "busy"));
+    here.clock.move_on(hour);
+    assert_eq!(here.client.make(&five).status, 200);
+    assert!(!is_there(&one));
+    drop(others);
+}
+
+#[test]
+fn a_context_ends_if_nobody_uses_it() {
+    let patience = Patience {
+        old: Duration::from_millis(20),
+        ..Patience::default()
+    };
+    let here = Here::start(TOOLBOXES, patience, Limits::default());
+    let age = Limits::default().age;
+    let (old, busy, name) = (here.context(), here.context(), new_id());
+    let _running = run(&here, "work", &busy, &name, LONG);
+    here.clock.move_on(age - SECOND);
+    thread::sleep(Duration::from_millis(200));
+    assert_eq!(here.folders(), 2);
+    here.clock.move_on(SECOND);
+    soon("it ends", || here.folders() == 1);
+    assert_eq!(
+        here.client.stop(&old, &new_id()).error(),
+        (404, "no_such_context")
+    );
+    assert_eq!(here.client.stop(&busy, &new_id()).status, 200);
+}
+
+#[test]
+fn only_so_many_jobs_run_at_once() {
+    let here = start();
+    let all: Vec<_> = (0..4).map(|_| (here.context(), new_id())).collect();
+    let _running: Vec<_> = all
+        .iter()
+        .map(|(context, name)| run(&here, "job", context, name, LONG))
+        .collect();
+    let (context, name) = (here.context(), new_id());
+    let job = || {
+        here.client
+            .call("job", &context, &name, &arguments(&name, NOW))
+    };
+    assert_eq!((job().error(), done(&name)), ((429, "busy"), 0));
+    // What starts no sandbox goes on.
+    let other = new_id();
+    let reply = here
+        .client
+        .call("work", &context, &other, &arguments(&other, NOW));
+    assert_eq!(good(&reply), "1");
+    // One ends, and its place is free, also after a mistake.
+    assert_eq!(here.client.stop(&all[0].0, &all[0].1).status, 200);
+    for _ in 0..3 {
+        let name = new_id();
+        let arguments = json!({ "name": name, "panic": true });
+        let reply = here.client.call("job", &context, &name, &arguments);
+        assert_eq!(reply.error(), (500, "internal"));
+    }
+    assert_eq!(job().status, 200);
+}
+
+#[test]
+fn answers_that_nobody_takes_are_few() {
+    let patience = Patience {
+        body: Duration::from_millis(500),
+        ..Patience::default()
+    };
+    let here = Here::start(TOOLBOXES, patience, Limits::default());
+    let (context, name) = (here.context(), new_id());
+    let whole = body(&context, &name, &arguments(&name, NOW));
+    let mut waiting = vec![run(&here, "large", &context, &name, NOW)];
+    waiting.extend((1..16).map(|_| send(&here.client, "large", &whole)));
+    thread::sleep(Duration::from_millis(300));
+    let (other, next) = (here.context(), new_id());
+    let call = || {
+        here.client
+            .call("work", &other, &next, &arguments(&next, NOW))
+    };
+    let busy = call();
+    assert_eq!((busy.error(), done(&next)), ((429, "busy"), 0));
+    let message = busy.body.to_string();
+    assert!(message.contains("do not take their answers"), "{message}");
+    // All but calls goes on.
+    assert_eq!(here.client.get("/v1/info").status, 200);
+    assert_eq!(here.client.stop(&context, &new_id()).status, 200);
+
+    // One client is gone. A repeat still finds the answer, and all of it.
+    drop(waiting.pop());
+    let again = here.client.post("/v1/tools/large", &whole);
+    assert_eq!((good(&again).len(), done(&name)), (ANSWER - 1_000, 1));
+    assert_eq!(call().status, 200);
+    // One that was slow has its answer too.
+    let slow = read(waiting.remove(0)).expect("an answer");
+    assert_eq!(good(&slow).len(), ANSWER - 1_000);
 }
 
 #[test]

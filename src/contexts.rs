@@ -10,20 +10,28 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use serde_json::{Map, Value};
-use tokio::sync::{OwnedSemaphorePermit, Semaphore};
+use tokio::sync::Semaphore;
 use tokio::task::{JoinHandle, spawn_blocking};
 use tokio::time::timeout;
 
 use crate::calls::{Calls, Id, Known, Later, Memory, Reply, gone, stopped};
+use crate::clock::Clock;
 use crate::errors::Error;
 use crate::files::{Folder, Home};
 use crate::log::log;
+use crate::problems::JOBS;
 use crate::stop::Stop;
 use crate::tools::table::{Tool, Work};
 
 #[derive(Clone, Copy, Debug)]
 pub struct Limits {
     pub contexts: usize,
+    /// If there are as many, one that was not used for so long makes room.
+    pub room: Duration,
+    /// One that was not used for so long ends in any case.
+    pub age: Duration,
+    /// Sandboxes at once.
+    pub jobs: usize,
     /// The most bytes of the requests of all calls that run. They hold their
     /// arguments until they end, also if the client is gone.
     pub requests: usize,
@@ -36,6 +44,10 @@ impl Default for Limits {
     fn default() -> Limits {
         Limits {
             contexts: 8,
+            room: Duration::from_secs(600),
+            // As long, as a user can read for a while.
+            age: Duration::from_secs(2 * 3600),
+            jobs: JOBS,
             requests: 64_000_000,
             memory: Memory {
                 time: Duration::from_secs(300),
@@ -46,6 +58,10 @@ impl Default for Limits {
         }
     }
 }
+
+/// The most bytes of an answer. A tool has to keep to 1,000,000 characters
+/// itself, and each has at most 4 bytes.
+pub const ANSWER: usize = 5_000_000;
 
 /// A call as a client wants it.
 #[derive(Debug)]
@@ -72,6 +88,8 @@ pub struct Contexts {
     /// `None` at the end of the service.
     all: Mutex<Option<HashMap<Id, Arc<Context>>>>,
     requests: Arc<Semaphore>,
+    jobs: Arc<Semaphore>,
+    clock: Clock,
     /// Two calls with the same number want the same.
     numbers: RandomState,
 }
@@ -91,32 +109,61 @@ fn internal<T>(_: T) -> Error {
 
 impl Contexts {
     /// The folders of the contexts are made in `home`.
-    pub fn new(home: Arc<Home>, limits: Limits) -> Contexts {
+    pub fn new(home: Arc<Home>, limits: Limits, clock: Clock) -> Contexts {
         Contexts {
             home,
             limits,
             all: Mutex::new(Some(HashMap::new())),
             requests: Arc::new(Semaphore::new(limits.requests)),
+            jobs: Arc::new(Semaphore::new(limits.jobs)),
+            clock,
             numbers: RandomState::new(),
         }
     }
 
-    /// Makes a context, if it is not there.
+    /// Makes a context, if it is not there. An old one may have to go for it.
     pub fn make(&self, id: Id) -> Result<(), Error> {
         let mut all = lock(&self.all);
         let all = all.as_mut().ok_or_else(|| busy("the service is ending"))?;
-        if all.contains_key(&id) {
+        let now = self.clock.now();
+        if let Some(context) = all.get(&id) {
+            lock(&context.calls).use_at(now);
             return Ok(());
         }
-        if all.len() >= self.limits.contexts {
+        // First, as no other has to go if this fails.
+        let folder = self.home.folder().map_err(internal::<io::Error>)?;
+        if all.len() >= self.limits.contexts && !self.make_room(all, now) {
             return Err(busy("there are too many contexts. Try again later"));
         }
         let context = Context {
-            calls: Mutex::new(Calls::new(self.limits.memory)),
-            folder: Mutex::new(Some(self.home.folder().map_err(internal::<io::Error>)?)),
+            calls: Mutex::new(Calls::new(self.limits.memory, now)),
+            folder: Mutex::new(Some(folder)),
         };
         all.insert(id, Arc::new(context));
         Ok(())
+    }
+
+    /// Ends the context that was not used for the longest time, if that is long
+    /// enough.
+    fn make_room(&self, all: &mut HashMap<Id, Arc<Context>>, now: Instant) -> bool {
+        let unused = all
+            .iter()
+            .filter_map(|(id, context)| Some((lock(&context.calls).unused_since()?, *id)));
+        let Some((_, oldest)) = unused.min() else {
+            return false;
+        };
+        end_if_unused(all, oldest, self.limits.room, now)
+    }
+
+    /// Ends all contexts that nobody has used for a long time.
+    pub fn end_old(&self) {
+        let now = self.clock.now();
+        if let Some(all) = lock(&self.all).as_mut() {
+            let ids: Vec<_> = all.keys().copied().collect();
+            for id in ids {
+                end_if_unused(all, id, self.limits.age, now);
+            }
+        }
     }
 
     fn find(&self, id: Id) -> Result<Arc<Context>, Error> {
@@ -136,20 +183,34 @@ impl Contexts {
     /// The context can have ended since it was found.
     fn begin_in(&self, context: &Arc<Context>, order: Order) -> Result<Known, Error> {
         let content = self.numbers.hash_one((order.tool.name, &order.arguments));
+        let now = self.clock.now();
         let mut calls = lock(&context.calls);
+        calls.use_at(now);
         if let Some(known) = calls.find(order.request, content)? {
             return Ok(known);
         }
-        calls.has_room(Instant::now())?;
+        calls.has_room(now)?;
         // Last, as a call that is known, or that cannot begin, needs none.
         let size = u32::try_from(order.size).unwrap_or(u32::MAX);
         let room = self.requests.clone().try_acquire_many_owned(size);
         let room =
             room.map_err(|_| busy("the service is busy with other large calls. Try again later"))?;
+        let job = order
+            .tool
+            .job
+            .then(|| self.jobs.clone().try_acquire_owned());
+        let job = job
+            .transpose()
+            .map_err(|_| busy("the service is busy with other programs. Try again later"))?;
         let stop = Arc::new(Stop::new().map_err(internal)?);
         let later = calls.begin(order.request, content, stop.clone());
-        let context = context.clone();
-        spawn_blocking(move || context.work(order, room, &stop));
+        let (context, clock) = (context.clone(), self.clock.clone());
+        spawn_blocking(move || {
+            let reply = context.work(order, &stop);
+            // Before the client hears of it, and sends the next call.
+            drop((room, job));
+            lock(&context.calls).end(reply, clock.now());
+        });
         Ok(Known::Running(later))
     }
 
@@ -157,7 +218,9 @@ impl Contexts {
     pub async fn stop(&self, context: Id, request: Id) -> Result<(), Error> {
         let later = {
             let context = self.find(context)?;
-            lock(&context.calls).stop(request, Instant::now())?
+            let (mut calls, now) = (lock(&context.calls), self.clock.now());
+            calls.use_at(now);
+            calls.stop(request, now)?
         };
         if let Some(later) = later {
             let end = timeout(self.limits.ending, answer_of(later)).await;
@@ -189,6 +252,28 @@ impl Contexts {
     }
 }
 
+/// Returns whether it was ended. Its files are deleted a moment later.
+fn end_if_unused(
+    all: &mut HashMap<Id, Arc<Context>>,
+    id: Id,
+    time: Duration,
+    now: Instant,
+) -> bool {
+    // By the same lock a call begins. So either it runs, and the context stays, or
+    // it does not begin any more.
+    let is_over = all
+        .get(&id)
+        .is_some_and(|context| lock(&context.calls).close_if_unused(time, now));
+    if is_over && let Some(context) = all.remove(&id) {
+        log(format_args!(
+            "a context ended: not used for {} minutes",
+            time.as_secs() / 60
+        ));
+        drop(context.end());
+    }
+    is_over
+}
+
 fn late() -> Error {
     Error::new(504, "timeout", "the call was stopped, and is still ending")
 }
@@ -208,7 +293,7 @@ async fn answer_of(mut later: Later) -> Result<Reply, Error> {
 
 impl Context {
     /// Does the work of a call, on a thread of its own.
-    fn work(&self, order: Order, room: OwnedSemaphorePermit, stop: &Stop) {
+    fn work(&self, order: Order, stop: &Stop) -> Reply {
         let start = Instant::now();
         let result = match lock(&self.folder).as_mut() {
             // The context ended before this began.
@@ -233,10 +318,10 @@ impl Context {
         let seconds = start.elapsed().as_secs_f32();
         log(format_args!("{}: {code}, {seconds:.1} s", order.tool.name));
         let reply = Reply::from(result.map(|answer| answer.to_json()));
-        // Before the client hears of it, and sends the next call.
-        drop(order);
-        drop(room);
-        lock(&self.calls).end(reply, Instant::now());
+        if reply.body.len() > ANSWER {
+            return Err(internal(())).into();
+        }
+        reply
     }
 
     /// Stops what runs, and deletes the files as soon as that has ended.
@@ -265,6 +350,8 @@ mod tests {
         arguments: || json!({}),
         required: &[],
         runs: true,
+        job: false,
+        needs: &[],
         seconds: 1,
         call: |_| Ok(Answer::default()),
     };
@@ -279,13 +366,52 @@ mod tests {
         }
     }
 
+    /// A call and a ninth context that come at the same moment: both orders.
+    #[test]
+    fn a_context_that_makes_room_takes_no_call() {
+        let parent = tempfile::tempdir().expect("a folder");
+        let mode = Permissions::from_mode(0o700);
+        std::fs::set_permissions(parent.path(), mode).expect("changed");
+        let home = Arc::new(Home::new(parent.path()).expect("a folder"));
+        let clock = Clock::default();
+        let limits = Limits {
+            contexts: 1,
+            ..Limits::default()
+        };
+        let contexts = Contexts::new(home, limits, clock.clone());
+        let runtime = tokio::runtime::Builder::new_current_thread().build();
+        let runtime = runtime.expect("a runtime");
+        let _inside = runtime.enter();
+        contexts.make(1).expect("made");
+        let code = |result: Result<(), Error>| result.map_err(|error| error.code);
+        clock.move_on(limits.room);
+
+        // The call is first. It uses the context, whether it still runs or not.
+        let context = contexts.find(1).expect("there");
+        let known = contexts.begin_in(&context, order(1)).expect("begun");
+        assert_eq!(code(contexts.make(2)), Err("busy"));
+        runtime.block_on(wait(known)).expect("an answer");
+        assert_eq!(code(contexts.make(2)), Err("busy"));
+
+        // The other one is first, after the call has found its context.
+        clock.move_on(limits.room);
+        let folder = lock(&context.folder);
+        assert_eq!(code(contexts.make(2)), Ok(()));
+        let late = contexts.begin_in(&context, order(3));
+        assert_eq!(
+            late.map_err(|error| error.code).err(),
+            Some("no_such_context")
+        );
+        assert!(folder.is_some());
+    }
+
     #[test]
     fn a_context_that_ends_after_it_was_found_takes_no_call() {
         let parent = tempfile::tempdir().expect("a folder");
         let mode = Permissions::from_mode(0o700);
         std::fs::set_permissions(parent.path(), mode).expect("changed");
         let home = Arc::new(Home::new(parent.path()).expect("a folder"));
-        let contexts = Contexts::new(home, Limits::default());
+        let contexts = Contexts::new(home, Limits::default(), Clock::default());
         let runtime = tokio::runtime::Builder::new_current_thread().build();
         let runtime = runtime.expect("a runtime");
         let _inside = runtime.enter();

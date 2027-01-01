@@ -7,9 +7,11 @@
 
 mod common;
 
+use std::fs::Permissions;
 use std::io::Read;
 use std::net::TcpListener;
 use std::os::linux::net::SocketAddrExt;
+use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::{SocketAddr, UnixListener};
 use std::path::Path;
 use std::process::{Command, Stdio};
@@ -18,7 +20,9 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use common::{Place, Tried, all_together, folder, groups, hostile, outside, spawner_with, text};
-use debug_sandbox_service::sandbox::{BWRAP, Ended, Error};
+use debug_sandbox_service::files::Home;
+use debug_sandbox_service::sandbox::{BWRAP, Ended, Error, Spawner};
+use debug_sandbox_service::service::problems_here;
 
 #[test]
 fn files_of_the_user_are_not_there() {
@@ -390,6 +394,30 @@ fn without_a_sandbox_nothing_starts() {
     assert!(!mark.exists());
     assert!(outside(&["create", text(&mark)]).found().is_some());
     assert!(mark.exists());
+}
+
+#[test]
+fn the_service_finds_out_whether_there_can_be_a_sandbox() {
+    let Some(place) = Place::new() else { return };
+    let parent = folder();
+    let mode = Permissions::from_mode(0o700);
+    std::fs::set_permissions(parent.path(), mode).expect("changed");
+    let home = Home::new(parent.path()).expect("a folder");
+    let says_none = |spawner: &Spawner| {
+        let problems = problems_here(spawner, &home);
+        problems
+            .iter()
+            .any(|problem| problem.contains("no sandbox can be made"))
+    };
+    assert!(!says_none(&place.spawner));
+    // One is missing, and one makes no sandbox.
+    for bwrap in ["/nonexistent/bwrap", "/usr/bin/false"] {
+        let groups = groups(all_together()).expect("a group");
+        assert!(
+            says_none(&spawner_with(Path::new(bwrap), groups)),
+            "{bwrap}"
+        );
+    }
 }
 
 #[test]
