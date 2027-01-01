@@ -35,6 +35,11 @@ tempfile = "3.27"
 [lints.rust]
 unsafe_code = "forbid"
 
+# Each sandbox of the tests has a copy of this binary in its memory, and that
+# counts for its limit. Lines are enough for a message of a panic.
+[profile.dev]
+debug = "line-tables-only"
+
 [profile.release]
 lto = "fat"
 codegen-units = 1
