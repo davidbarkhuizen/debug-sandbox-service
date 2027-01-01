@@ -118,8 +118,12 @@ setpriv --reuid sandbox-client --regid sandbox-client --clear-groups \
     /usr/local/bin/$NAME access >target/lines &
 access=$!
 says() { [[ $(tail -n 1 target/lines) == "$1" ]]; }
-says_the_file() { [[ -e $CLIENTS ]] && says "{\"service\":$(cat "$CLIENTS" 2>/dev/null)}"; }
-another_secret() { says_the_file && ! grep -qF "$secret" "$CLIENTS"; }
+# Read once, as the file can go at any moment.
+another_secret() {
+    local content
+    content=$(cat "$CLIENTS" 2>/dev/null) || return
+    [[ $content != *"$secret"* ]] && says "{\"service\":$content}"
+}
 soon "there is no service" says '{"service":null}'
 systemctl start $NAME.service
 soon "the new secret" another_secret
