@@ -1,0 +1,25 @@
+# The unit of a user, on the client's computer, for a service on another machine:
+# docs/units.md. It goes to ~/.config/systemd/user. What is behind @ is the name of
+# the machine, as ssh knows it: debug-sandbox-connect@sandbox-host.
+[Unit]
+Description=debug-sandbox-service on %i, by SSH
+Documentation=https://github.com/davidbarkhuizen/debug-sandbox-service
+
+[Service]
+Type=exec
+ExecStart=%h/.local/bin/debug-sandbox-service connect %i
+UMask=0077
+# It tries again by itself, also if the network is not there yet. So this is only for
+# a crash, or if another one runs. With 2 the name is wrong, and stays so.
+Restart=on-failure
+RestartSec=5
+RestartPreventExitStatus=2
+NoNewPrivileges=yes
+# It ends ssh itself, after it has deleted the file. What is left is killed.
+KillMode=mixed
+TimeoutStopSec=10
+MemoryMax=200M
+TasksMax=20
+
+[Install]
+WantedBy=default.target

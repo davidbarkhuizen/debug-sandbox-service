@@ -306,15 +306,99 @@ lifecycle "$GROUP" "$CACHE" systemctl
 rm /etc/systemd/system/$NAME.service.d/test.conf
 systemctl daemon-reload
 
+id=$(id -u "$SUDO_USER")
+home=$(getent passwd "$SUDO_USER" | cut -d: -f6)
+as() { setpriv --reuid "$id" --regid "$id" --init-groups env "HOME=$home" "XDG_RUNTIME_DIR=/run/user/$id" "$@"; }
+
+say 180 "From another machine, by SSH with certificates"
+# The same computer, with a network of its own, so that its 127.0.0.1 is another one.
+ip netns add other
+ip link add cable type veth peer name end netns other
+ip addr add 10.99.0.1/24 dev cable
+ip link set cable up
+ip -n other addr add 10.99.0.2/24 dev end
+ip -n other link set end up
+ip -n other link set lo up
+# The keys of docs/spec.md, on the side of the client.
+lab=$(as mktemp -d /var/tmp/sandbox-test-XXXXXX)
+as mkdir -m 700 "$lab/run"
+for key in user_ca host_ca client; do as ssh-keygen -q -t ed25519 -N '' -f "$lab/$key"; done
+as ssh-keygen -q -s "$lab/user_ca" -I laptop -n sandbox-client -V +52w \
+    -O clear -O permit-port-forwarding "$lab/client.pub"
+install -m 644 -o "$id" /etc/ssh/ssh_host_ed25519_key.pub "$lab/"
+as ssh-keygen -q -s "$lab/host_ca" -h -I sandbox-host -n sandbox-host "$lab/ssh_host_ed25519_key.pub"
+echo "@cert-authority sandbox-host $(<"$lab/host_ca.pub")" >"$lab/known_hosts"
+printf '%s\n' "Host sandbox-host" "HostName 10.99.0.1" "HostKeyAlias sandbox-host" \
+    "IdentityFile $lab/client" "UserKnownHostsFile $lab/known_hosts" >"$lab/config"
+# And on the side of the service, with the lines as they are there.
+install -m 644 "$lab/ssh_host_ed25519_key-cert.pub" /etc/ssh/
+install -m 644 "$lab/user_ca.pub" /etc/ssh/sandbox_user_ca.pub
+echo sandbox-client >/etc/ssh/sandbox_principals
+: >/etc/ssh/sandbox_revoked
+sed -n '/^HostCertificate /,/^```/{/^```/!p}' docs/spec.md >/etc/ssh/sshd_config.d/20-sandbox.conf
+mkdir -p /run/sshd
+sshd -t
+systemctl restart ssh
+systemctl reset-failed $NAME.service
+systemctl start $NAME.service
+soon "the service runs" ready
+
+there() { ip netns exec other setpriv --reuid "$id" --regid "$id" --init-groups env "HOME=$home" "$@"; }
+found=$lab/run/tool-servers/$NAME.json
+there "XDG_RUNTIME_DIR=$lab/run" /usr/local/bin/$NAME connect --config "$lab/config" sandbox-host \
+    2>"$lab/said" &
+connect=$!
+trap 'unwatch; cat "$lab/said"; kill $server $access $connect 2>/dev/null || true' EXIT
+# It answers there, with the secret from there.
+answers() {
+    local secret
+    secret=$(grep -oE '[0-9a-f]{64}' "$found" 2>/dev/null) || return
+    there curl -sf --max-time 5 -H "Authorization: Bearer $secret" http://127.0.0.1:7391/v1/info |
+        grep -qF '"name":"debug-sandbox-service"'
+}
+soon "the service can be used from there" answers
+grep -qF '"machine":"sandbox-host"' "$found" || fail "the name of the machine"
+before=$(<"$found")
+systemctl kill --kill-whom=main --signal=KILL $NAME.service
+another() { [[ -e $found && $(<"$found") != "$before" ]] && answers; }
+soon "it can be used again" another
+# The cable is pulled. It takes up to 30 s until ssh is sure.
+ip link set cable down
+gone() { [[ ! -e $found ]]; }
+for _ in {1..30}; do
+    if gone; then break; fi
+    sleep 1
+done
+soon "the file is gone" gone
+ip link set cable up
+for _ in {1..20}; do
+    if answers; then break; fi
+    sleep 1
+done
+soon "it can be used after that" answers
+kill -KILL "$(pgrep -f "^ssh .*$lab/config|^/usr/bin/ssh .*$lab/config")"
+soon "the file is gone" gone
+soon "it can be used after that" answers
+kill "$(pgrep -f "^/usr/local/bin/$NAME connect")"
+wait "$connect" || fail "connect did not end well"
+connect=
+gone || fail "the file is left"
+if pgrep -f "$lab/config"; then fail "ssh is left"; fi
+if grep -E '[0-9a-f]{64}' "$lab/said"; then fail "the secret is shown"; fi
+# Without its rules, the client is not let in.
+echo another >/etc/ssh/sandbox_principals
+there "XDG_RUNTIME_DIR=$lab/run" timeout 5 /usr/local/bin/$NAME connect --config "$lab/config" \
+    sandbox-host 2>&1 | tee "$lab/refused" || true
+grep -qF 'the login was refused' "$lab/refused" || fail "another name is let in"
+rm /etc/ssh/sshd_config.d/20-sandbox.conf
+systemctl restart ssh
+
 say 180 "The unit of a user, with nobody logged in"
 # They have the same port.
 systemctl disable --now $NAME.service $NAME.socket
 chown -R "$SUDO_USER" target/tmp
-id=$(id -u "$SUDO_USER")
-home=$(getent passwd "$SUDO_USER" | cut -d: -f6)
 loginctl enable-linger "$SUDO_USER"
 soon "the user's systemd" test -S "/run/user/$id/bus"
-as() { setpriv --reuid "$id" --regid "$id" --init-groups env "HOME=$home" "XDG_RUNTIME_DIR=/run/user/$id" "$@"; }
 as install -D -m 755 target/debug/$NAME "$home/.local/bin/$NAME"
 as install -D -m 644 systemd/user/$NAME.service "$home/.config/systemd/user/$NAME.service"
 as systemctl --user daemon-reload
@@ -327,6 +411,15 @@ soon "the service runs" test -e "$file"
 interface "$file" as || fail "the interface"
 as systemctl --user stop $NAME.service
 [[ ! -e $group && ! -e $file ]] || fail "something is left"
+# The one that connects. It goes on trying if there is no such machine.
+unit=debug-sandbox-connect@no-machine.invalid.service
+as install -m 644 systemd/user/debug-sandbox-connect@.service "$home/.config/systemd/user/"
+as systemctl --user daemon-reload
+as systemctl --user start "$unit"
+tries() { journalctl --user-unit "$unit" -o cat --no-pager | grep -F 'no connection to no-machine.invalid: '; }
+soon "it tries" tries
+as systemctl --user stop "$unit"
+[[ $(as systemctl --user show -P Result "$unit") == success ]] || fail "it did not end well"
 folder=$(as mktemp -d /var/tmp/sandbox-test-XXXXXX)
 as bash -c "$(declare -f instead); NAME=$NAME; instead \"\$@\"" - "$home/.config/systemd/user" \
     "$jobs" "Environment=PARENT=$folder"
