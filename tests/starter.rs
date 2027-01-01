@@ -272,15 +272,20 @@ fn a_report_cannot_be_forged() {
 fn the_channel_cannot_be_taken_from_the_starter() {
     let Some(place) = Place::new() else { return };
     for how in ["file", "trace", "memory", "memory-file"] {
-        // Each way works with a child of its own, inside too.
+        // Each way works with a child of its own, inside too. But the first one is
+        // a refused call.
         assert!(outside(&["steal", how, "child"]).found().is_some(), "{how}");
-        assert!(
-            place.inside(&["steal", how, "child"]).found().is_some(),
-            "{how}"
-        );
+        let own = place.inside(&["steal", how, "child"]);
+        let expected: &[_] = if how == "file" {
+            own.refused_with(&["ENOSYS"]);
+            &["ENOSYS"]
+        } else {
+            assert!(own.found().is_some(), "{how}");
+            &["EPERM", "EACCES"]
+        };
         for from in ["parent", "1"] {
             let outcome = place.run(&["steal", how, from]);
-            Tried::new("steal", &outcome.output).refused_with(&["EPERM", "EACCES"]);
+            Tried::new("steal", &outcome.output).refused_with(expected);
         }
     }
     // Not even with a debugger set to less than it has to be: these only ask
@@ -352,26 +357,21 @@ fn a_crash_starts_no_handler() {
     copy("crash-loudly");
     let outcome = place.run_program("/work/crash-loudly", &["crash-loudly"]);
     let loudly = Tried::new("crash-loudly", &outcome.output);
-    assert!(loudly.found().is_some(), "it sets its own limit");
+    loudly.refused_with(&["EPERM"]);
     assert_eq!(outcome.ended, Ended::Signal(11));
 
     // Outside, the handler does start.
     let path = copy("crash-outside");
     let status = Command::new(path).arg("crash").status();
     assert!(!status.expect("it starts").success());
-    // A program can still set the limit to 0, and the handler runs. This is
-    // open until such calls are refused, and then has to be turned round.
     let start = Instant::now();
-    for name in ["crash-outside", "crash-loudly"] {
-        while !was_handled(name) {
-            assert!(
-                start.elapsed() < Duration::from_secs(30),
-                "not handled: {name}"
-            );
-            std::thread::sleep(Duration::from_millis(200));
-        }
+    while !was_handled("crash-outside") {
+        assert!(start.elapsed() < Duration::from_secs(30), "no handler");
+        std::thread::sleep(Duration::from_millis(200));
     }
-    // The first of the three. Time for an entry that comes late.
+    // These came before it. Time for an entry that comes late.
     std::thread::sleep(Duration::from_secs(2));
-    assert!(!was_handled("crash-quiet"), "the quiet one was handled");
+    for name in ["crash-quiet", "crash-loudly"] {
+        assert!(!was_handled(name), "handled: {name}");
+    }
 }

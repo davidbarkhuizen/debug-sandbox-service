@@ -23,7 +23,7 @@ use crate::files::is_name;
 
 use super::channel::{self, Task, in_memory, send_task};
 use super::groups::Groups;
-use super::{Error, Order, Processes, Sandbox, bwrap};
+use super::{Error, Order, Processes, Sandbox, bwrap, filter};
 
 /// Held while a file can be passed on. The service has one [`Spawner`], but two
 /// in one process would otherwise get the files of each other into their
@@ -59,6 +59,7 @@ impl Spawner {
         let start = Start {
             bwrap: PathBuf::from(bwrap),
             starter: in_memory("starter", &std::fs::read(starter)?)?,
+            filter: in_memory("filter", &filter::program())?,
             groups,
             messages: messages.clone(),
         };
@@ -117,6 +118,7 @@ fn serve(start: Start, messages: &Receiver<Message>) {
 struct Start {
     bwrap: PathBuf,
     starter: File,
+    filter: File,
     groups: Groups,
     messages: Sender<Message>,
 }
@@ -127,19 +129,20 @@ impl Start {
             return Err(Error::Missing);
         }
         let task = task(order)?;
-        // Opened anew, as `bwrap` reads it from where the file stands.
+        // Opened anew, as `bwrap` reads them from where the files stand.
         let starter = File::open(path_of(&self.starter)).map_err(Error::Failed)?;
-        let arguments = bwrap::arguments(order, starter.as_raw_fd())?;
+        let filter = File::open(path_of(&self.filter)).map_err(Error::Failed)?;
+        let arguments = bwrap::arguments(order, starter.as_raw_fd(), filter.as_raw_fd())?;
         let arguments = in_memory("arguments", &arguments).map_err(Error::Failed)?;
-        let launched = self.launch(order, starter, arguments, &task);
+        let launched = self.launch(order, [starter, filter, arguments], &task);
         launched.map_err(Error::Failed)
     }
 
     fn launch(
         &self,
         order: &Order,
-        starter: File,
-        arguments: File,
+        // For `bwrap`. The last are its arguments.
+        files: [File; 3],
         task: &[u8],
     ) -> io::Result<Sandbox> {
         let group = self.groups.group(order.limits)?;
@@ -168,7 +171,7 @@ impl Start {
             .arg(group.path())
             .arg(&self.bwrap)
             .arg("--args")
-            .arg(arguments.as_raw_fd().to_string())
+            .arg(files[2].as_raw_fd().to_string())
             .args(["--", bwrap::STARTER, "starter"])
             // A program inside can read both of `bwrap`, in `/proc/1`.
             .env_clear()
@@ -186,10 +189,11 @@ impl Start {
         close_fds::set_fds_cloexec(3, &[]);
         // Passed on from here until they are dropped. `bwrap` closes its own once
         // it has read them.
-        fcntl_setfd(&arguments, FdFlags::empty())?;
-        fcntl_setfd(&starter, FdFlags::empty())?;
+        for file in &files {
+            fcntl_setfd(file, FdFlags::empty())?;
+        }
         let child = command.spawn();
-        drop((arguments, starter));
+        drop(files);
         drop(passing);
 
         Ok(Sandbox {

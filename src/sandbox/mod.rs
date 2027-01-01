@@ -5,6 +5,7 @@
 
 mod bwrap;
 mod channel;
+mod filter;
 pub mod groups;
 mod spawn;
 pub mod starter;
@@ -111,6 +112,15 @@ pub enum Ended {
     Limit(Limit),
     /// It is not known. The program has probably ended the starter.
     StarterLost,
+}
+
+impl Ended {
+    /// What the client should be told besides, if the end does not explain
+    /// itself.
+    pub fn explanation(self) -> Option<&'static str> {
+        (self == Ended::Signal(filter::SIGSYS))
+            .then_some("int 0x80 is not allowed here: use syscall")
+    }
 }
 
 /// The signal for a file that is larger than [`LARGEST`]. A program can send it

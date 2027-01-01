@@ -230,11 +230,26 @@ fn other_processes_cannot_be_seen_or_reached() {
 }
 
 #[test]
-fn the_keys_of_the_account_cannot_be_listed() {
+fn proc_says_nothing_about_keys_disks_and_kernel() {
     let Some(place) = Place::new() else { return };
-    let read = ["read", "/proc/keys"];
-    assert!(outside(&read).found().is_some());
-    place.inside(&read).refused_with(&["EACCES"]);
+    for name in [
+        "cmdline",
+        "diskstats",
+        "interrupts",
+        "iomem",
+        "ioports",
+        "kallsyms",
+        "key-users",
+        "keys",
+        "modules",
+        "partitions",
+        "swaps",
+    ] {
+        let path = format!("/proc/{name}");
+        let read = ["read", path.as_str()];
+        assert!(outside(&read).found().is_some(), "{path}");
+        place.inside(&read).refused_with(&["EACCES"]);
+    }
 }
 
 /// Names of the user and of the machine, and an environment of the service.

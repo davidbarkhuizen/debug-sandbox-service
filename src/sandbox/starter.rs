@@ -23,14 +23,24 @@ use rustix::process::{
 use super::channel::{LARGEST, NoFile, Reason, Report, receive_task, send_report};
 use super::groups;
 
-/// Goes into a control group, and then becomes another program, which is
-/// `bwrap`. The hidden command `enter` has the path of the group, the program
+/// Goes into a control group, sets the limit for core files, and then becomes
+/// another program, which is `bwrap`. The hidden command `enter` has the path of the group, the program
 /// and its arguments.
 pub fn enter(arguments: &[OsString]) -> ExitCode {
     let [group, program, arguments @ ..] = arguments else {
         return ExitCode::FAILURE;
     };
-    let error = match groups::enter(Path::new(group)) {
+    // With exactly 1, the kernel starts no handler for crashes, which would run
+    // outside the sandbox. With 0, it would. Inside, nobody can change it any
+    // more: see `filter`.
+    let least = Rlimit {
+        current: Some(1),
+        maximum: Some(1),
+    };
+    let ready = setrlimit(Resource::Core, least)
+        .map_err(io::Error::from)
+        .and_then(|()| groups::enter(Path::new(group)));
+    let error = match ready {
         // It comes back only if it fails.
         Ok(()) => Command::new(program).args(arguments).exec(),
         Err(error) => error,
@@ -69,16 +79,6 @@ fn serve() -> io::Result<()> {
     set_dumpable_behavior(DumpableBehavior::NotDumpable)?;
     let order_of_end = order_of_end?;
     let usual = io::read_to_string(&order_of_end)?;
-    // With exactly 1, the kernel starts no handler for crashes, which would run
-    // outside the sandbox. With 0, it would.
-    let least = Some(1);
-    setrlimit(
-        Resource::Core,
-        Rlimit {
-            current: least,
-            maximum: least,
-        },
-    )?;
     // A program that goes on writing gets `SIGXFSZ`, or an error if it ignores
     // that. It cannot raise the limit again.
     let most = Some(LARGEST.into());

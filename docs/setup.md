@@ -1,6 +1,6 @@
 # Setting up the machine
 
-How a clean computer becomes a machine for debug-sandbox-service. [The specification](spec.md#isolating-the-machine) says why it should be one of its own. **The service itself is not built yet.** This prepares all that it needs, as far as that is known.
+How a clean computer becomes a machine for debug-sandbox-service. [The specification](spec.md#isolating-the-machine) says why it should be one of its own. **The service itself is being built, and has no interface yet.** This prepares all that it needs, as far as that is known.
 
 ## Before you begin
 
@@ -54,7 +54,7 @@ The script can be run again at any time, for example with other `--clients`. The
 
 The rules are in `/etc/debug-sandbox/firewall.nft`. `debug-sandbox-firewall.service` loads them at each start, before the network. They are a table of their own, beside those of others. `ufw` and `nftables.service` must be off, and the script says so if they are not.
 
-**What the firewall does not hold:** administrators and the system itself can still reach the internet, as updates need that. So a program that becomes `root` is not held. And it sees only network packets: a program that got out could still ask the system's name service by its socket. The unit of the service will have to close that.
+**What the firewall does not hold:** administrators and the system itself can still reach the internet, as updates need that. So a program that becomes `root` is not held. And it sees only network packets: a program that got out could still ask the system's name service by its socket. [The unit of the service](units.md) closes that: it has no network and no sockets of the system.
 
 ## 3. Turn off passwords for SSH
 
@@ -69,7 +69,7 @@ Keep the present connection open, and try a second one before you close it.
 
 ## Later
 
-These come with the parts of the service that need them: installing the service and its unit, and [the certificates for SSH](spec.md#from-another-machine-ssh-with-certificates).
+[Installing the service and its units](units.md) can be done, but the service has no interface yet. Still to come are [the certificates for SSH](spec.md#from-another-machine-ssh-with-certificates).
 
 ## How it is tested
 

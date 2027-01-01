@@ -3,8 +3,26 @@
 use std::ffi::OsStr;
 use std::os::fd::RawFd;
 use std::os::unix::ffi::OsStrExt;
+use std::path::Path;
 
 use super::{Error, Order};
+
+/// Files of `/proc` that say something about the machine, its kernel or the keys
+/// of the account: what it was started with, its disks and its modules. From
+/// `interrupts`, a program could see when somebody types.
+const CLOSED: [&str; 11] = [
+    "cmdline",
+    "diskstats",
+    "interrupts",
+    "iomem",
+    "ioports",
+    "kallsyms",
+    "key-users",
+    "keys",
+    "modules",
+    "partitions",
+    "swaps",
+];
 
 /// The path of the starter inside.
 pub const STARTER: &str = "/starter";
@@ -15,8 +33,9 @@ const WRITABLE: &str = "64000000";
 /// What makes the sandbox, with a zero byte after each argument, for `--args`.
 /// On the command line, a program could read it in `/proc/1/cmdline`, with the
 /// paths of this machine.
-/// `starter` is the number of an open file with that program.
-pub fn arguments(order: &Order, starter: RawFd) -> Result<Vec<u8>, Error> {
+/// `starter` and `filter` are the numbers of open files with that program, and
+/// with [`super::filter::program`].
+pub fn arguments(order: &Order, starter: RawFd, filter: RawFd) -> Result<Vec<u8>, Error> {
     if !order.work.is_absolute() {
         return Err(Error::Invalid);
     }
@@ -48,8 +67,13 @@ pub fn arguments(order: &Order, starter: RawFd) -> Result<Vec<u8>, Error> {
     }
 
     list.add(["--proc", "/proc"])?;
-    // The names of the keys that the account has in the kernel.
-    list.add(["--ro-bind", "/dev/null", "/proc/keys"])?;
+    for name in CLOSED {
+        let path = format!("/proc/{name}");
+        // Not each kernel has all of them.
+        if Path::new(&path).exists() {
+            list.add(["--ro-bind", "/dev/null", &path])?;
+        }
+    }
     // `--dev` makes a folder in memory without a size, so nothing may write
     // there, but in `/dev/shm`.
     list.add(["--dev", "/dev", "--remount-ro", "/dev"])?;
@@ -61,6 +85,7 @@ pub fn arguments(order: &Order, starter: RawFd) -> Result<Vec<u8>, Error> {
     list.add(["--perms", "0111", "--file", &starter.to_string(), STARTER])?;
 
     list.add(["--remount-ro", "/", "--chdir", "/tmp"])?;
+    list.add(["--seccomp", &filter.to_string()])?;
     Ok(list.0)
 }
 
@@ -104,7 +129,7 @@ mod tests {
             limits: Limits::ONE,
             build: None,
         };
-        arguments(&order, 5)
+        arguments(&order, 5, 6)
     }
 
     #[test]
