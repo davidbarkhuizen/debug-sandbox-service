@@ -101,8 +101,13 @@ fn memory_has_a_limit() {
 /// and nobody gets to know how it ended.
 #[test]
 fn the_program_and_its_children_end_before_the_starter() {
-    let Some(place) = place() else { return };
-    let script = "cat /proc/self/oom_score_adj /proc/$$/oom_score_adj /proc/2/oom_score_adj";
+    // It takes nothing, so it runs everywhere.
+    let Some(place) = Place::new() else { return };
+    // The starter has the number of its children while it starts them, and for a
+    // moment after that. So this waits.
+    let script = "cat /proc/self/oom_score_adj /proc/$$/oom_score_adj
+        while [ $(cat /proc/2/oom_score_adj) = 1000 ]; do sleep 0.01; done
+        cat /proc/2/oom_score_adj";
     let order = place.order("/usr/bin/sh", &["-c", script]);
     let sandbox = place.spawner.start(order).expect("a sandbox");
     let outcome = sandbox.run(b"", PATIENCE).expect("a result");
