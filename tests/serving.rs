@@ -24,6 +24,7 @@ use debug_sandbox_service::contexts::{ANSWER, Limits};
 use debug_sandbox_service::errors::Error;
 use debug_sandbox_service::http::{LARGEST, Patience, Secret};
 use debug_sandbox_service::log::only_places_of_panics;
+use debug_sandbox_service::tools::arguments::{Argument, Kind};
 use debug_sandbox_service::tools::table::{Answer, Tool, Toolbox, Work};
 use here::Here;
 use http::{Client, body, new_id, read};
@@ -370,8 +371,8 @@ const TOOLBOXES: &[Toolbox] = &[Toolbox {
     tools: &[
         tool("size", |work| {
             Ok(Answer {
-                text: match work.arguments.get("text") {
-                    Some(text) => text.as_str().map_or(0, str::len).to_string(),
+                text: match work.arguments.text("text") {
+                    Some(text) => text.len().to_string(),
                     None => "nothing".into(),
                 },
                 ..Answer::default()
@@ -399,12 +400,22 @@ const TOOLBOXES: &[Toolbox] = &[Toolbox {
     ],
 }];
 
+const fn argument(name: &'static str, kind: Kind) -> Argument {
+    Argument {
+        name,
+        description: "For a test",
+        kind,
+        required: false,
+    }
+}
+
+const ARGUMENTS: &[Argument] = &[argument("text", Kind::Text(LARGEST))];
+
 const fn tool(name: &'static str, call: fn(&mut Work) -> Result<Answer, Error>) -> Tool {
     Tool {
         name,
         description: "For a test",
-        arguments: || json!({}),
-        required: &[],
+        arguments: ARGUMENTS,
         runs: true,
         job: false,
         needs: &[],

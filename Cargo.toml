@@ -9,6 +9,8 @@ description = "Builds, runs and debugs native programs in a sandbox, over HTTP"
 publish = false
 
 [dependencies]
+# Files arrive as text.
+base64 = "0.23"
 # Marks files that the service itself inherited, so that no sandbox gets them.
 # It needs `unsafe`, which stays there.
 close_fds = "0.3.2"
@@ -32,6 +34,11 @@ tempfile = "3.27"
 
 [lints.rust]
 unsafe_code = "forbid"
+
+# Each sandbox of the tests has a copy of this binary in its memory, and that
+# counts for its limit. Lines are enough for a message of a panic.
+[profile.dev]
+debug = "line-tables-only"
 
 [profile.release]
 lto = "fat"

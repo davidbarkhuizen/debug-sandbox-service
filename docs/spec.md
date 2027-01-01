@@ -2,7 +2,7 @@
 
 A service to build, run and debug programs in a sandbox, over HTTP and later as an MCP server. Below, it is called **the service**.
 
-Proposed on 30 December 2026, approved in general by the owner, and revised after an independent review on the same day. Revised again on 31 December 2026 after a second review: it now has the common interface for tool servers, in place of one of its own ([section 16](#16-decisions-and-open-questions)). Corrected on 1 January 2027, when the work was planned. Being built: the sandbox and the interface are there, and no tool yet. The needs behind it came from [yoke](https://github.com/davidbarkhuizen/yoke), an LLM-integrated work environment for the terminal, which will be its first client. It can be read without knowing yoke. The 15 tools are described in [a document of their own](tools.md).
+Proposed on 30 December 2026, approved in general by the owner, and revised after an independent review on the same day. Revised again on 31 December 2026 after a second review: it now has the common interface for tool servers, in place of one of its own ([section 16](#16-decisions-and-open-questions)). Corrected on 1 January 2027, when the work was planned. Being built: the sandbox, the interface and the first [Python tools](python.md) are there. The needs behind it came from [yoke](https://github.com/davidbarkhuizen/yoke), an LLM-integrated work environment for the terminal, which will be its first client. It can be read without knowing yoke. The 15 tools are described in [a document of their own](tools.md).
 
 **How a claim is known:** **[T]** was tried on one x86-64 machine with Ubuntu 26.04, with small programs. **[H]** was read in the help text of a program. **[V]** was read in a manual or in the documentation of Linux. **[A]** is assumed. All examples are made up to show the form.
 
@@ -67,8 +67,9 @@ A program with a language model in it, or a person's own tool, wants to build a 
 
 | Term | Meaning |
 |---|---|
-| **Context** | All that belongs to one dialog of a client: a build folder and at most one session. Contexts cannot see each other |
+| **Context** | All that belongs to one dialog of a client: a build folder, a program folder and at most one session. Contexts cannot see each other |
 | **Build folder** | The files that were built in a context |
+| **Program folder** | The files of a [Python program](python.md) in a context, in folders of their own |
 | **Job** | A program that runs to its end: an assembler, a linker, or the client's own program |
 | **Session** | A live debugger with one program |
 | **Stop** | A moment at which the program of a session stands still |
@@ -85,7 +86,7 @@ The service has the [common interface for tool servers](https://github.com/david
 
 | Request | |
 |---|---|
-| `GET /v1/info` | The box `assembler`, the [15 tools](tools.md), `"context": true`, and `problems` |
+| `GET /v1/info` | The boxes `assembler`, with [15 tools](tools.md), and [`python`](python.md), `"context": true`, and `problems` |
 | `PUT /v1/contexts/{context}` | Makes a context, with an empty build folder |
 | `POST /v1/tools/{tool}` | Calls a tool |
 | `POST /v1/contexts/{context}/stop` | Stops a call that is running |
@@ -275,7 +276,7 @@ They are settings of the service. A call can only ask for less.
 | Processor, for a job or session | 2 cores, by `cpu.max` |
 | Processes | 64. More cannot be started: `fork` fails, and the program goes on [V] |
 | Output that is kept | 1 MB for each job or session, output and errors together. The oldest goes first in a session. A job is ended. The answer has at most 1,000,000 characters as JSON, in which a control character takes 6. What is over that is cut, and `notes` says so |
-| One file, one build folder | 16 MB, 64 MB |
+| One file, one build or program folder | 16 MB, 64 MB and 500 files |
 | What a client sends | 1 MB for a source, 16 MB for one included file, 24 MB for a whole request, with at most 10,000 values, as each takes much more memory than its text. More is `too_large` |
 | Headers of a request | 16 KB, within 5 s |
 | The whole request | Within 60 s. At most 4 calls are read at once, and others wait. Requests to make, stop or end have at most 1,000 bytes, and do not wait for these |
@@ -323,7 +324,7 @@ Groups below a unit of the user worked, with limits of memory and processes, and
 - **A sandbox is ended by `cgroup.kill`,** again and again until the kernel counts nobody in the group (`populated 0` in `cgroup.events`). That the group can be deleted says too little: it could be while its last processes were still ending [T]. A frozen group can be ended as well [T].
 - **A process that the kernel cannot end now holds up nobody.** The answer waits for it at most 2 seconds. Then the thread that starts sandboxes tries again every 20 ms, between its other work.
 - At its start, the service first ends what an earlier one left in `work`. Then nobody uses the old folders any more [T: a service was killed by `SIGKILL` while jobs ran].
-- After that, it deletes the folders that earlier ones left. Each must have such a name, belong to this account alone, have the mark of a service in it, and not be locked. So the folder of another service that runs is left alone. Links are deleted, and not what they lead to. What no service makes, such as a folder within a build folder, stays.
+- After that, it deletes the folders that earlier ones left. Each must have such a name, belong to this account alone, have the mark of a service in it, and not be locked. So the folder of another service that runs is left alone. Links are deleted, and not what they lead to. Folders in it are deleted only if their path is one that a client can give, and if they are for this account alone. What no service makes stays.
 - `SIGTERM` and `SIGINT` end all contexts first, then the group `work` and the folder are deleted, and the service ends with 0 [T].
 
 ## 9. Where it runs, and who may use it

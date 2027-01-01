@@ -1,6 +1,6 @@
 # The tools
 
-The 15 tools of the service, as `GET /v1/info` describes them. How they are called is in the [common interface for tool servers](https://github.com/davidbarkhuizen/yoke/blob/main/docs/spec-tool-servers.md), and what stands behind them in [the specification](spec.md). Not built.
+The 15 tools for assembler and C, as `GET /v1/info` describes them. How they are called is in the [common interface for tool servers](https://github.com/davidbarkhuizen/yoke/blob/main/docs/spec-tool-servers.md), and what stands behind them in [the specification](spec.md). Not built. The Python tools have [a document of their own](python.md), and the rules of section 2 hold for them too.
 
 **How a claim is known:** as in the specification. **[H]** was read in the help text of a program, **[T]** was tried, **[A]** is assumed. All examples are made up to show the form.
 
@@ -35,7 +35,8 @@ All are in one box, `assembler`: "Build, run and debug assembler and C programs 
 | `source_code` | At most 64,000 characters. A file in `source_path` has at most 1 MB, and each of `include_files` at most 16 MB, as `.incbin` can need |
 | `source_path`, `include_files` | Files of the client, which sends their content. Their names follow the rule for built files |
 | Lists of texts | At most 32, each at most 1,000 characters. The description of each list says so, as a client may pass on nothing else to its model |
-| Names and values | The same limits |
+| Names and values | The same limits. No `=` in a name, and no zero byte in either or in a list |
+| An argument that the tool does not have, or of another type | `invalid_request`. The message names those that there are, and repeats nothing of the call |
 | Addresses | Text in hexadecimal, such as `"0x401000"`. JSON numbers are often read as floating point, which is not exact above 2^53 |
 | Expressions: `start_address`, `report_memory` | Whole numbers, registers, names, and `&` with a name, with `+`, `-` or `*` between them: `$rsp+8`, `&total`, `$rdi+$rcx*8`. No brackets, calls, quotes or `=`. All else is `invalid_request`, and the message names `run_gdb_command`. [Why](spec.md#looking-without-running) |
 

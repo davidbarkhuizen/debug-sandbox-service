@@ -13,34 +13,10 @@ use std::sync::OnceLock;
 
 use debug_sandbox_service::contexts::Limits;
 use debug_sandbox_service::http::Patience;
-use debug_sandbox_service::tools::table::{Answer, Tool, Toolbox};
+use debug_sandbox_service::tools::table::TOOLBOXES;
 use here::Here;
 use http::{Client, new_id};
 use serde_json::{Value, json};
-
-const TOOLBOXES: &[Toolbox] = &[Toolbox {
-    name: "trial",
-    purpose: "Only for the tests",
-    tools: &[Tool {
-        name: "echo",
-        description: "Gives back a text",
-        arguments: || json!({ "text": { "type": "string", "description": "The text" } }),
-        required: &["text"],
-        runs: false,
-        job: false,
-        needs: &[],
-        seconds: 1,
-        call: |work| {
-            Ok(Answer {
-                text: work.arguments["text"]
-                    .as_str()
-                    .unwrap_or_default()
-                    .to_owned(),
-                notes: vec!["a note".into()],
-            })
-        },
-    }],
-}];
 
 fn server() -> &'static Client {
     static SERVER: OnceLock<Client> = OnceLock::new();
