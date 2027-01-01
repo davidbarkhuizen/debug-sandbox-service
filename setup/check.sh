@@ -68,6 +68,13 @@ if getent passwd "$SERVICE" >/dev/null; then
         --clearenv --ro-bind /usr /usr --symlink usr/bin /bin --symlink usr/lib /lib
         --symlink usr/lib64 /lib64 --proc /proc --dev /dev --tmpfs /tmp)
     check "$SERVICE can start a sandbox" as "$SERVICE" "${box[@]}" /usr/bin/true
+    # With a layer in memory over its files, as the service runs Python.
+    box+=(--overlay-src /usr/share/doc --tmp-overlay /work --chdir /work)
+    check "Python works in it" as "$SERVICE" "${box[@]}" /usr/bin/python3 -B -c \
+        'import ctypes, multiprocessing, sqlite3, ssl; open("new", "w").write("x")'
+    for package in pytest pyflakes; do
+        check "Python has $package" as "$SERVICE" /usr/bin/python3 -I -c "import $package"
+    done
     check "a debugger works in it" eval '[[ $(as "$SERVICE" "${box[@]}" /usr/bin/gdb -nx --batch \
         -ex starti -ex "info registers rip" /usr/bin/true 2>&1) == *rip*0x* ]]'
 fi

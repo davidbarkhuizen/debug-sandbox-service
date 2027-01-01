@@ -1,6 +1,6 @@
 # Setting up the machine
 
-How a clean computer becomes a machine for debug-sandbox-service. [The specification](spec.md#isolating-the-machine) says why it should be one of its own. **The service itself is being built, and has no interface yet.** This prepares all that it needs, as far as that is known.
+How a clean computer becomes a machine for debug-sandbox-service. [The specification](spec.md#isolating-the-machine) says why it should be one of its own. **The service itself is being built.** This prepares all that it needs so far.
 
 ## Before you begin
 
@@ -38,12 +38,21 @@ The last line is `This machine is ready.` Each line above it that begins with `W
 
 The script can be run again at any time, for example with other `--clients`. Then only the last ones count.
 
+**After a new version of this repository,** run it once more, with the same `--clients`, as the service can need further packages. Until then, the service names them in `problems`, and all else works:
+
+```
+cd debug-sandbox-service && git pull
+sudo setup/setup.sh --clients 192.168.1.0/24
+```
+
+**Further Python packages** are your choice, from Ubuntu only, such as `sudo apt install python3-numpy`. Programs see them at once. Nothing can be installed by a call.
+
 ## What it does
 
 | | Why |
 |---|---|
 | Installs updates, and `unattended-upgrades` for later ones | A mistake in Linux is the likeliest way out of the sandbox. Updates of Linux itself need a restart: `check.sh` says so |
-| Installs `bwrap`, GDB, `strace`, the assemblers, the compiler and the linker | The service uses them |
+| Installs `bwrap`, Python with pytest and pyflakes, GDB, `strace`, the assemblers, the compiler and the linker | The service uses them |
 | Makes the account `debug-sandbox`, without password, login, `sudo` and home | The service runs in it. This is what a program finds if it gets out |
 | Makes the account `sandbox-client`, without password | For connections from your computer, later. It has a shell, as the SSH server needs one to run a single fixed command |
 | Turns off `apport`, and sets `kernel.core_pattern` to a file | Otherwise each crash in the sandbox starts a program outside of it |
@@ -69,7 +78,7 @@ Keep the present connection open, and try a second one before you close it.
 
 ## Later
 
-[Installing the service and its units](units.md) can be done, but the service has no interface yet. Still to come are [the certificates for SSH](spec.md#from-another-machine-ssh-with-certificates).
+[Installing the service and its units](units.md) comes next. Still to come are [the certificates for SSH](spec.md#from-another-machine-ssh-with-certificates).
 
 ## How it is tested
 

@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use std::hash::{BuildHasher, RandomState};
 use std::io;
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::{Duration, Instant};
 
 use serde_json::{Map, Value};
@@ -20,6 +20,7 @@ use crate::errors::Error;
 use crate::files::{Folder, Home};
 use crate::log::log;
 use crate::problems::JOBS;
+use crate::sandbox::Spawner;
 use crate::stop::Stop;
 use crate::tools::arguments::Arguments;
 use crate::tools::table::{Tool, Work};
@@ -79,12 +80,22 @@ pub struct Order {
 struct Context {
     calls: Mutex<Calls>,
     /// Locked as long as a call runs. `None` once the context has ended.
-    folder: Mutex<Option<Folder>>,
+    state: Mutex<Option<State>>,
+}
+
+/// What a context keeps between calls.
+#[derive(Debug)]
+struct State {
+    folder: Folder,
+    /// See [`Work::put`].
+    put: Option<u32>,
 }
 
 #[derive(Debug)]
 pub struct Contexts {
     home: Arc<Home>,
+    /// Gone at the end of the service.
+    spawner: Weak<Spawner>,
     limits: Limits,
     /// `None` at the end of the service.
     all: Mutex<Option<HashMap<Id, Arc<Context>>>>,
@@ -110,9 +121,10 @@ fn internal<T>(_: T) -> Error {
 
 impl Contexts {
     /// The folders of the contexts are made in `home`.
-    pub fn new(home: Arc<Home>, limits: Limits, clock: Clock) -> Contexts {
+    pub fn new(home: Arc<Home>, spawner: Weak<Spawner>, limits: Limits, clock: Clock) -> Contexts {
         Contexts {
             home,
+            spawner,
             limits,
             all: Mutex::new(Some(HashMap::new())),
             requests: Arc::new(Semaphore::new(limits.requests)),
@@ -138,7 +150,7 @@ impl Contexts {
         }
         let context = Context {
             calls: Mutex::new(Calls::new(self.limits.memory, now)),
-            folder: Mutex::new(Some(folder)),
+            state: Mutex::new(Some(State { folder, put: None })),
         };
         all.insert(id, Arc::new(context));
         Ok(())
@@ -206,8 +218,9 @@ impl Contexts {
         let stop = Arc::new(Stop::new().map_err(internal)?);
         let later = calls.begin(order.request, content, stop.clone());
         let (context, clock) = (context.clone(), self.clock.clone());
+        let spawner = self.spawner.clone();
         spawn_blocking(move || {
-            let reply = context.work(order, &stop);
+            let reply = context.work(order, &stop, spawner.upgrade().as_deref());
             // Before the client hears of it, and sends the next call.
             drop((room, job));
             lock(&context.calls).end(reply, clock.now());
@@ -294,17 +307,20 @@ async fn answer_of(mut later: Later) -> Result<Reply, Error> {
 
 impl Context {
     /// Does the work of a call, on a thread of its own.
-    fn work(&self, order: Order, stop: &Stop) -> Reply {
+    fn work(&self, order: Order, stop: &Stop, spawner: Option<&Spawner>) -> Reply {
         let start = Instant::now();
-        let result = match lock(&self.folder).as_mut() {
+        let result = match lock(&self.state).as_mut() {
             // The context ended before this began.
             None => Err(stopped()),
-            Some(folder) => {
+            Some(State { folder, put }) => {
+                *put = put.map(|calls| calls.saturating_add(1));
                 let call = || {
                     let arguments = Arguments::new(order.tool.arguments, &order.arguments)?;
                     let mut work = Work {
                         arguments,
                         folder,
+                        put,
+                        spawner,
                         stop,
                     };
                     (order.tool.call)(&mut work)
@@ -334,7 +350,7 @@ impl Context {
         lock(&self.calls).close();
         spawn_blocking(move || {
             // Waits for the call.
-            drop(lock(&self.folder).take());
+            drop(lock(&self.state).take());
         })
     }
 }
@@ -380,7 +396,7 @@ mod tests {
             contexts: 1,
             ..Limits::default()
         };
-        let contexts = Contexts::new(home, limits, clock.clone());
+        let contexts = Contexts::new(home, Weak::new(), limits, clock.clone());
         let runtime = tokio::runtime::Builder::new_current_thread().build();
         let runtime = runtime.expect("a runtime");
         let _inside = runtime.enter();
@@ -397,7 +413,7 @@ mod tests {
 
         // The other one is first, after the call has found its context.
         clock.move_on(limits.room);
-        let folder = lock(&context.folder);
+        let folder = lock(&context.state);
         assert_eq!(code(contexts.make(2)), Ok(()));
         let late = contexts.begin_in(&context, order(3));
         assert_eq!(
@@ -413,7 +429,7 @@ mod tests {
         let mode = Permissions::from_mode(0o700);
         std::fs::set_permissions(parent.path(), mode).expect("changed");
         let home = Arc::new(Home::new(parent.path()).expect("a folder"));
-        let contexts = Contexts::new(home, Limits::default(), Clock::default());
+        let contexts = Contexts::new(home, Weak::new(), Limits::default(), Clock::default());
         let runtime = tokio::runtime::Builder::new_current_thread().build();
         let runtime = runtime.expect("a runtime");
         let _inside = runtime.enter();
@@ -424,7 +440,7 @@ mod tests {
 
         // As long as this is locked, the end cannot delete the files. So nothing
         // but what is tried here keeps a call from beginning.
-        let folder = lock(&context.folder);
+        let folder = lock(&context.state);
         let end = context.clone().end();
         let late = contexts.begin_in(&context, order(2));
         assert_eq!(
@@ -437,6 +453,6 @@ mod tests {
         assert!(folder.is_some());
         drop(folder);
         runtime.block_on(end).expect("ended");
-        assert!(lock(&context.folder).is_none());
+        assert!(lock(&context.state).is_none());
     }
 }

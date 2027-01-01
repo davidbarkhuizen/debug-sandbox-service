@@ -15,8 +15,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use common::{PATIENCE, hostile, program, text};
-use debug_sandbox_service::sandbox::Order;
 use debug_sandbox_service::sandbox::groups::Limits;
+use debug_sandbox_service::sandbox::{Kind, Order};
 use debug_sandbox_service::service::{Ending, Service};
 
 const STARTER: &str = env!("CARGO_BIN_EXE_debug-sandbox-service");
@@ -90,7 +90,7 @@ fn a_service_with_jobs() {
             arguments: arguments.iter().map(Into::into).collect(),
             environment: Vec::new(),
             limits: Limits::ONE,
-            build: None,
+            kind: Kind::Program,
         };
         service.spawner.start(order).expect("a sandbox")
     };

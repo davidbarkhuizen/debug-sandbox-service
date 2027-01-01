@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
 use debug_sandbox_service::sandbox::groups::{Groups, Limits};
-use debug_sandbox_service::sandbox::{BWRAP, Order, Outcome, Sandbox, Spawner};
+use debug_sandbox_service::sandbox::{BWRAP, Kind, Order, Outcome, Sandbox, Spawner};
 use tempfile::TempDir;
 
 /// For programs that end by themselves.
@@ -147,7 +147,7 @@ impl Place {
             arguments: arguments.iter().map(Into::into).collect(),
             environment: Vec::new(),
             limits: Limits::ONE,
-            build: None,
+            kind: Kind::Program,
         }
     }
 

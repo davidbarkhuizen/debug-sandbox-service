@@ -3,7 +3,7 @@
 use std::fs::Permissions;
 use std::net::TcpListener;
 use std::os::unix::fs::PermissionsExt;
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 use std::thread;
 
 use debug_sandbox_service::clock::Clock;
@@ -11,6 +11,7 @@ use debug_sandbox_service::contexts::{Contexts, Limits};
 use debug_sandbox_service::files::Home;
 use debug_sandbox_service::http::{Patience, Secret, serve};
 use debug_sandbox_service::problems::Problems;
+use debug_sandbox_service::sandbox::Spawner;
 use debug_sandbox_service::tools::table::Toolbox;
 use tempfile::TempDir;
 use tokio::sync::oneshot;
@@ -35,11 +36,27 @@ impl Here {
         Here::with(toolboxes, patience, limits, Vec::new)
     }
 
+    /// One that can run programs.
+    pub fn running(toolboxes: &'static [Toolbox], spawner: Weak<Spawner>) -> Here {
+        let (patience, limits) = (Patience::default(), Limits::default());
+        Here::all(toolboxes, patience, limits, Vec::new, spawner)
+    }
+
     pub fn with(
         toolboxes: &'static [Toolbox],
         patience: Patience,
         limits: Limits,
         problems: impl Fn() -> Vec<String> + Send + Sync + 'static,
+    ) -> Here {
+        Here::all(toolboxes, patience, limits, problems, Weak::new())
+    }
+
+    fn all(
+        toolboxes: &'static [Toolbox],
+        patience: Patience,
+        limits: Limits,
+        problems: impl Fn() -> Vec<String> + Send + Sync + 'static,
+        spawner: Weak<Spawner>,
     ) -> Here {
         // The service takes no folder that others can change.
         let parent = tempfile::Builder::new()
@@ -63,7 +80,7 @@ impl Here {
             let stop = async {
                 let _ = stopped.await;
             };
-            let contexts = Contexts::new(home, limits, moved);
+            let contexts = Contexts::new(home, spawner, limits, moved);
             let problems = Problems::new(problems);
             let serving = serve(
                 listener, &secret, toolboxes, contexts, problems, patience, stop,

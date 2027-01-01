@@ -2,7 +2,7 @@
 
 A service to build, run and debug programs in a sandbox, over HTTP and later as an MCP server. Below, it is called **the service**.
 
-Proposed on 30 December 2026, approved in general by the owner, and revised after an independent review on the same day. Revised again on 31 December 2026 after a second review: it now has the common interface for tool servers, in place of one of its own ([section 16](#16-decisions-and-open-questions)). Corrected on 1 January 2027, when the work was planned. Being built: the sandbox, the interface and the first [Python tools](python.md) are there. The needs behind it came from [yoke](https://github.com/davidbarkhuizen/yoke), an LLM-integrated work environment for the terminal, which will be its first client. It can be read without knowing yoke. The 15 tools are described in [a document of their own](tools.md).
+Proposed on 30 December 2026, approved in general by the owner, and revised after an independent review on the same day. Revised again on 31 December 2026 after a second review: it now has the common interface for tool servers, in place of one of its own ([section 16](#16-decisions-and-open-questions)). Corrected on 1 January 2027, when the work was planned. Being built: the sandbox, the interface and [the first Python tools](python.md) are there. The needs behind it came from [yoke](https://github.com/davidbarkhuizen/yoke), an LLM-integrated work environment for the terminal, which will be its first client. It can be read without knowing yoke. The 15 tools are described in [a document of their own](tools.md).
 
 **How a claim is known:** **[T]** was tried on one x86-64 machine with Ubuntu 26.04, with small programs. **[H]** was read in the help text of a program. **[V]** was read in a manual or in the documentation of Linux. **[A]** is assumed. All examples are made up to show the form.
 
@@ -99,7 +99,7 @@ What is particular to this service:
 - **A broken connection means nothing:** the work goes on, and the answer is kept for the repeat. Only `stop` stops it, and the end of the context.
 - **What is remembered.** The last answer of a context is kept as long as the context. Earlier ones are kept for 5 minutes, but at most 8 MB of them together. If an answer is not there any more, a repeat gets 422 `answer_lost`, and nothing is done again. That a call came is remembered longer: for the last 100,000 calls and stops of a context. If there are more within 5 minutes, the next one gets `busy`.
 - **The same `request_id`** with another tool or other arguments is `invalid_request`.
-- **`stop`** ends a job. The program of a session is stopped where it is, and the session stays. The call that was running is answered with 422 `stopped`, as the common interface wants it. What the program did until then is seen by the next call: `inspect_registers_state` says where it stands. For a call that is over, `stop` does nothing. If it arrives before its call, that call is not carried out.
+- **`stop`** ends a job, with all its processes, at once. The program of a session is stopped where it is, and the session stays. The call that was running is answered with 422 `stopped`, as the common interface wants it. What the program did until then is seen by the next call: `inspect_registers_state` says where it stands. For a call that is over, `stop` does nothing. If it arrives before its call, that call is not carried out.
 - **`DELETE`** during a call ends that too, and it is answered with `stopped`. The answer to `DELETE` comes when the files are deleted. From the moment that a context ends, no call begins in it, also one that came just before: that gets `no_such_context`.
 - **If a call does not end within 5 seconds** after `stop` or `DELETE`, those are answered with 504 `timeout`. It ends later, and until then its context is `busy`.
 - **`email`** is not used, and is not an error.
@@ -208,6 +208,12 @@ An action in a session took 0.2 to 7 ms, and starting GDB about 0.2 s [T]. For a
 ## 8. The sandbox
 
 Made with `bwrap` (Bubblewrap) for each job and each session. No argument of a call changes it.
+
+**A Python program** has the same as the last column, with three differences:
+
+- **`/work` is its program folder, with a layer in memory over it** (`--overlay-src`, `--tmp-overlay`), and it starts there. It can change each file, and the service's own stay as they are. What it writes counts for its memory, and is gone at its end [T]
+- **If its time is over, it gets `SIGABRT`,** and has 1 s to say where it is. The service asks the starter for it, which answers when it passes the signal on. So a program that ended by itself just before keeps its own end. At the end, all is ended by its control group, whatever it ignores [T]
+- **The starter lists the files that are new or changed,** when nothing else runs in the sandbox any more. It knows them by the time of their last change (`ctime`), which a program cannot set. It looks at 10,000 entries at most
 
 | Part | Building | Running and debugging |
 |---|---|---|

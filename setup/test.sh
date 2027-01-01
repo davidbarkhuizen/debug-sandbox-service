@@ -30,8 +30,10 @@ if getent passwd debug-sandbox; then exit 1; fi
 if ./check.sh; then exit 1; fi
 
 ./setup.sh --clients 10.99.0.2 --clients fd99::2 --yes
-# Again, with the same result.
+# Again, with the same result. And on a machine that was set up before Python was needed.
 cp /etc/debug-sandbox/firewall.nft /tmp/first.nft
+apt-get -qq -y purge python3-pytest python3-pyflakes >/dev/null
+if ./check.sh; then exit 1; fi
 ./setup.sh --clients 10.99.0.2 --clients fd99::2 --yes
 cmp /tmp/first.nft /etc/debug-sandbox/firewall.nft
 [[ $(nft list tables | grep -c debug_sandbox) == 1 ]]

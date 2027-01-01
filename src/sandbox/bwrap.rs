@@ -5,7 +5,7 @@ use std::os::fd::RawFd;
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 
-use super::{Error, Order};
+use super::{Error, Kind, Order};
 
 /// Files of `/proc` that say something about the machine, its kernel or the keys
 /// of the account: what it was started with, its disks and its modules. From
@@ -52,10 +52,17 @@ pub fn arguments(order: &Order, starter: RawFd, filter: RawFd) -> Result<Vec<u8>
     list.add(["--symlink", "usr/bin", "/bin"])?;
     // `cc` is a link to it.
     list.add(["--ro-bind", "/etc/alternatives", "/etc/alternatives"])?;
-    list.add([OsStr::new("--ro-bind"), order.work.as_os_str()])?;
-    list.add(["/work"])?;
+    if matches!(order.kind, Kind::Tree) {
+        // What is written goes into memory, which counts for the program, and is
+        // gone with the sandbox. The folder itself is never written to.
+        list.add([OsStr::new("--overlay-src"), order.work.as_os_str()])?;
+        list.add(["--tmp-overlay", "/work"])?;
+    } else {
+        list.add([OsStr::new("--ro-bind"), order.work.as_os_str()])?;
+        list.add(["/work"])?;
+    }
     list.add(["--size", WRITABLE, "--tmpfs", "/tmp"])?;
-    if let Some(build) = &order.build {
+    if let Kind::Build(build) = &order.kind {
         if !build.source.is_absolute() {
             return Err(Error::Invalid);
         }
@@ -84,7 +91,11 @@ pub fn arguments(order: &Order, starter: RawFd, filter: RawFd) -> Result<Vec<u8>
     // kernel also keeps such a process closed to others from its beginning.
     list.add(["--perms", "0111", "--file", &starter.to_string(), STARTER])?;
 
-    list.add(["--remount-ro", "/", "--chdir", "/tmp"])?;
+    let start = match order.kind {
+        Kind::Tree => "/work",
+        Kind::Program | Kind::Build(_) => "/tmp",
+    };
+    list.add(["--remount-ro", "/", "--chdir", start])?;
     list.add(["--seccomp", &filter.to_string()])?;
     Ok(list.0)
 }
@@ -127,7 +138,7 @@ mod tests {
             arguments: Vec::new(),
             environment: Vec::new(),
             limits: Limits::ONE,
-            build: None,
+            kind: Kind::Program,
         };
         arguments(&order, 5, 6)
     }

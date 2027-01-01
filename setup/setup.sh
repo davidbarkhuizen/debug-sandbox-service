@@ -9,7 +9,7 @@ CLIENT=sandbox-client
 PORT=7391
 FOLDER=/etc/debug-sandbox
 PACKAGES=(bubblewrap binutils gcc libc6-dev gdb strace nasm openssh-server nftables python3
-    iproute2 unattended-upgrades)
+    python3-pytest python3-pyflakes iproute2 unattended-upgrades)
 
 usage() {
     cat <<EOF

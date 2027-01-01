@@ -1,12 +1,18 @@
 //! The box `python`: `docs/python.md`.
 
-use serde_json::json;
+use std::ffi::OsString;
+use std::time::Duration;
+
+use serde_json::{Map, Value, json};
 
 use super::arguments::{Argument, Kind};
+use super::result::{add_output, ended, no_outcome, no_sandbox, notes};
+use super::stack;
 use super::table::{Answer, Tool, Toolbox, Work};
 use crate::errors::Error;
 use crate::files::{self, FILES, Folder, ROOM, is_name, is_path};
-use crate::sandbox::LARGEST;
+use crate::sandbox::groups::Limits;
+use crate::sandbox::{self, Ended, LARGEST, Order, Outcome, Reason};
 
 /// The most characters of a source in an argument.
 const SOURCE: usize = 64_000;
@@ -17,7 +23,12 @@ const LISTED: usize = 100;
 pub const PYTHON: Toolbox = Toolbox {
     name: "python",
     purpose: "Run Python programs in a sandbox",
-    tools: &[PUT_PYTHON_FILES, WRITE_PYTHON_FILE],
+    tools: &[
+        PUT_PYTHON_FILES,
+        WRITE_PYTHON_FILE,
+        RUN_PYTHON,
+        LIST_PYTHON_PACKAGES,
+    ],
 };
 
 const PUT_PYTHON_FILES: Tool = Tool {
@@ -85,8 +96,111 @@ const WRITE_PYTHON_FILE: Tool = Tool {
     call: write_python_file,
 };
 
+const RUN_PYTHON: Tool = Tool {
+    name: "run_python",
+    description: "Runs the Python program in a sandbox until it ends, and returns its output. It \
+        sees what put_python_files and write_python_file brought, and not the workspace: put \
+        files again after an edit. An exception that nobody caught is in stderr. After a \
+        timeout, stopped_at says where each thread was. There is no internet and no way to \
+        install packages. All processes together have 512 MB and 64 processes or threads. A \
+        file or a piece of shared memory can have 16 MB: beyond that, writing fails with File \
+        too large. What the program writes is gone afterwards, also in its own folder, so print \
+        what you want to see. files_left names it.",
+    arguments: &[
+        Argument {
+            name: "script_path",
+            description: "The file to run, such as main.py. Python looks for imports in the \
+                folder of this file. Either this or module",
+            kind: Kind::Text(PATH),
+            required: false,
+        },
+        Argument {
+            name: "module",
+            description: "The module to run, as by python -m, such as shop.main. Python looks \
+                for imports in the top folder, so this is the way for a file in a package",
+            kind: Kind::Text(PATH),
+            required: false,
+        },
+        Argument {
+            name: "arguments",
+            description: "What the program gets in sys.argv, exactly as it is here",
+            kind: Kind::Texts,
+            required: false,
+        },
+        Argument {
+            name: "environment_vars",
+            description: "Variables of the environment for the program",
+            kind: Kind::Pairs,
+            required: false,
+        },
+        Argument {
+            name: "stdin",
+            description: "What the program can read from its standard input. Empty if it is not \
+                given",
+            kind: Kind::Text(INPUT),
+            required: false,
+        },
+        Argument {
+            name: "timeout_seconds",
+            description: "After this time the program is ended. 30 if it is not given",
+            kind: Kind::Number(1, 120),
+            required: false,
+        },
+    ],
+    runs: true,
+    job: true,
+    needs: &["python3"],
+    seconds: 130,
+    call: run_python,
+};
+
+const LIST_PYTHON_PACKAGES: Tool = Tool {
+    name: "list_python_packages",
+    description: "Says which version of Python runs the program, and which packages can be \
+        imported besides the standard library, with their versions. No others can be installed. \
+        These are the names by which packages are installed. The name to import can differ: \
+        PyYAML is imported as yaml.",
+    arguments: &[],
+    runs: false,
+    job: true,
+    needs: &["python3"],
+    seconds: 20,
+    call: list_python_packages,
+};
+
 /// Ten parts of 100, and what is between them.
 const PATH: usize = 1_009;
+
+/// The most characters of the standard input.
+const INPUT: usize = 16_000;
+
+/// How many packages are listed, and how many files in a message.
+const PACKAGES: usize = 300;
+const NAMED: usize = 20;
+
+const PYTHON3: &str = "/usr/bin/python3";
+
+/// For all programs. A call can set others.
+const ENVIRONMENT: [(&str, &str); 3] = [
+    // What was printed has arrived when the program is ended.
+    ("PYTHONUNBUFFERED", "1"),
+    // As many as the program may use. A pool would otherwise start one process
+    // for each processor of the machine.
+    ("PYTHON_CPU_COUNT", "2"),
+    // Nobody attaches to it from outside.
+    ("PYTHON_DISABLE_REMOTE_DEBUG", "1"),
+];
+
+/// Reads the lists of what is installed, and imports none of it.
+const PACKAGES_SCRIPT: &str = "\
+import importlib.metadata, json, platform
+packages = {}
+for one in importlib.metadata.distributions():
+    name, version = one.name, one.version
+    if isinstance(name, str) and isinstance(version, str):
+        packages.setdefault(name, version)
+print(json.dumps({'python': platform.python_version(), 'packages': packages}))
+";
 
 fn put_python_files(work: &mut Work) -> Result<Answer, Error> {
     let folder = work.arguments.text("folder").unwrap_or_default();
@@ -107,7 +221,7 @@ fn put_python_files(work: &mut Work) -> Result<Answer, Error> {
         all.push((path, &*file.content));
     }
     let all: Vec<_> = all.iter().map(|(path, file)| (&**path, *file)).collect();
-    put(work.folder, &all, work.arguments.flag("start_empty"))
+    put(work, &all, work.arguments.flag("start_empty"))
 }
 
 fn write_python_file(work: &mut Work) -> Result<Answer, Error> {
@@ -116,10 +230,11 @@ fn write_python_file(work: &mut Work) -> Result<Answer, Error> {
         return Err(wrong_path("path"));
     }
     let source = work.arguments.text("source_code").unwrap_or_default();
-    put(work.folder, &[(path, source.as_bytes())], false)
+    put(work, &[(path, source.as_bytes())], false)
 }
 
-fn put(folder: &mut Folder, files: &[(&str, &[u8])], start_empty: bool) -> Result<Answer, Error> {
+fn put(work: &mut Work, files: &[(&str, &[u8])], start_empty: bool) -> Result<Answer, Error> {
+    let folder = &mut *work.folder;
     folder
         .put(files, start_empty)
         .map_err(|error| match error {
@@ -144,6 +259,7 @@ fn put(folder: &mut Folder, files: &[(&str, &[u8])], start_empty: bool) -> Resul
                 Error::new(500, "internal", "the files could not be written")
             }
         })?;
+    *work.put = Some(0);
     let put: Vec<_> = files.iter().map(|(path, _)| path).collect();
     let all: Vec<_> = folder.names().take(LISTED).collect();
     let count = folder.names().count();
@@ -156,6 +272,188 @@ fn put(folder: &mut Folder, files: &[(&str, &[u8])], start_empty: bool) -> Resul
         text: text.to_string(),
         notes,
     })
+}
+
+fn run_python(work: &mut Work) -> Result<Answer, Error> {
+    let given = work.arguments;
+    let mut line = vec!["-B", "-X", "faulthandler"];
+    match (given.text("script_path"), given.text("module")) {
+        (Some(path), None) => {
+            if !is_path(path) {
+                return Err(wrong_path("script_path"));
+            }
+            if !work.folder.names().any(|name| name == path) {
+                return Err(no_such_file(path, work.folder));
+            }
+            line.push(path);
+        }
+        (None, Some(module)) => {
+            if !is_module(module) {
+                let message = "module has to be a name as in import, such as shop.main";
+                return Err(Error::invalid(message));
+            }
+            line.extend(["-m", module]);
+        }
+        _ => return Err(Error::invalid("give script_path or module, and not both")),
+    }
+    line.extend(given.texts("arguments"));
+    let environment = ENVIRONMENT
+        .into_iter()
+        .chain(given.pairs("environment_vars"));
+    let environment = environment.map(|(name, value)| (name.into(), value.into()));
+    let time = Duration::from_secs(given.number("timeout_seconds").unwrap_or(30));
+    let input = given.text("stdin").unwrap_or_default();
+    let order = Order {
+        environment: environment.collect(),
+        kind: sandbox::Kind::Tree,
+        ..order(work.folder, &line)
+    };
+    let mut outcome = run(work, order, input.as_bytes(), time)?;
+
+    let mut fields = ended(&outcome);
+    let mut notes = notes(&outcome);
+    if outcome.ended == Ended::Timeout {
+        let stack = stack::take(&outcome.errors);
+        let frames = stack.map(|(frames, rest)| {
+            outcome.errors = rest;
+            frames
+        });
+        fields.insert("stopped_at".into(), frames.unwrap_or_default().into());
+    }
+    let (left, count) = &outcome.left;
+    if *count > left.len() as u64 {
+        notes.push(format!("files_left has {} of {count} files", left.len()));
+    }
+    let left = left
+        .iter()
+        .map(|file| json!({ "path": file.path, "size": file.size }));
+    fields.insert("files_left".into(), left.collect());
+    let put = match *work.put {
+        None => "never".to_owned(),
+        Some(1) => "1 call ago".to_owned(),
+        Some(calls) => format!("{calls} calls ago"),
+    };
+    fields.insert("files_put".into(), put.into());
+    notes.extend(explanation(&outcome, work.folder));
+    let text = add_output(&mut fields, &mut notes, &outcome.output, &outcome.errors);
+    Ok(Answer { text, notes })
+}
+
+/// Explains an error that comes from the sandbox, or that is frequent.
+fn explanation(outcome: &Outcome, folder: &Folder) -> Option<String> {
+    let errors = String::from_utf8_lossy(&outcome.errors);
+    // Helpers of Python can write more after the reason.
+    let last = |begin: &str| errors.lines().rev().find(|line| line.starts_with(begin));
+    if last("OSError: [Errno 27] File too large").is_some() {
+        return Some("a file or a piece of shared memory can have at most 16 MB here".into());
+    }
+    let begin = "ModuleNotFoundError: No module named '";
+    let name = last(begin)?
+        .strip_prefix(begin)?
+        .split(['\'', '.'])
+        .next()?;
+    // The program wrote it, so nothing else than a name is repeated.
+    if !is_module(name) || name.len() > 100 {
+        return None;
+    }
+    let is_own = folder.names().any(|path| {
+        path.split('/')
+            .any(|part| part == name || part.strip_suffix(".py") == Some(name))
+    });
+    Some(if is_own {
+        format!(
+            "{name} is in the program, and was not found from there. A script finds what is in \
+             its own folder, and module what is in the top folder"
+        )
+    } else {
+        format!(
+            "there is no package {name} here, and none can be installed. list_python_packages \
+             names those that there are"
+        )
+    })
+}
+
+fn list_python_packages(work: &mut Work) -> Result<Answer, Error> {
+    // By -I, nothing of the program is imported.
+    let order = order(work.folder, &["-I", "-B", "-c", PACKAGES_SCRIPT]);
+    let outcome = run(work, order, b"", Duration::from_secs(10))?;
+    let found = (outcome.ended == Ended::Exit(0))
+        .then(|| serde_json::from_slice::<Value>(&outcome.output).ok())
+        .flatten();
+    let is_short = |value: &Value| value.as_str().is_some_and(|text| text.len() <= 100);
+    let found = found.filter(|found| is_short(&found["python"]) && found["packages"].is_object());
+    let Some(found) = found else {
+        let message = "the packages of Python could not be read on the machine of the service";
+        return Err(Error::new(424, "missing", message));
+    };
+    let all = found["packages"].as_object().into_iter().flatten();
+    let all: Vec<_> = all
+        .filter(|(name, version)| name.len() <= 100 && is_short(version))
+        .collect();
+    let count = all.len();
+    let first = all.into_iter().take(PACKAGES);
+    let first: Map<_, _> = first
+        .map(|(name, version)| (name.clone(), version.clone()))
+        .collect();
+    let mut notes = Vec::new();
+    if count > PACKAGES {
+        notes.push(format!("these are {PACKAGES} of {count} packages"));
+    }
+    Ok(Answer {
+        text: json!({ "python": found["python"], "packages": first }).to_string(),
+        notes,
+    })
+}
+
+/// To run Python with these arguments.
+fn order(folder: &Folder, arguments: &[&str]) -> Order {
+    Order {
+        work: folder.path().to_owned(),
+        program: PYTHON3.into(),
+        arguments: arguments.iter().map(OsString::from).collect(),
+        environment: Vec::new(),
+        limits: Limits::ONE,
+        kind: sandbox::Kind::Program,
+    }
+}
+
+fn run(work: &Work, order: Order, input: &[u8], time: Duration) -> Result<Outcome, Error> {
+    let spawner = work.spawner.ok_or_else(no_sandbox)?;
+    let sandbox = spawner.start(order).map_err(|error| no_outcome(&error))?;
+    let outcome = sandbox
+        .run_unless(Some(work.stop), input, time)
+        .map_err(|error| no_outcome(&error))?;
+    if outcome.ended == Ended::NotStarted(Reason::NotFound) {
+        let message = "python3 is not on the machine of the service";
+        return Err(Error::new(424, "missing", message));
+    }
+    Ok(outcome)
+}
+
+/// A name as in `import`: no option, no path.
+fn is_module(name: &str) -> bool {
+    name.split('.').all(|part| {
+        part.bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+            && part
+                .bytes()
+                .next()
+                .is_some_and(|byte| !byte.is_ascii_digit())
+    })
+}
+
+fn no_such_file(path: &str, folder: &Folder) -> Error {
+    let names: Vec<_> = folder.names().take(NAMED).collect();
+    let more = if folder.names().count() > NAMED {
+        ", and more"
+    } else {
+        ""
+    };
+    let put = match &*names.join(", ") {
+        "" => "No file was put yet: use put_python_files".to_owned(),
+        names => format!("Put so far: {names}{more}"),
+    };
+    Error::new(422, "no_such_file", format!("there is no {path}. {put}"))
 }
 
 fn wrong_path(what: &str) -> Error {
