@@ -202,7 +202,7 @@ impl Server {
                 if method != Method::PUT && method != Method::DELETE {
                     return wrong("PUT and DELETE");
                 }
-                let () = self.read(body, request::empty).await?.0;
+                let () = self.read_small(body, request::empty).await?;
                 let context = context_by(context)?;
                 if method == Method::PUT {
                     self.contexts.make(context)?;
@@ -215,7 +215,7 @@ impl Server {
                 if method != Method::POST {
                     return wrong("POST");
                 }
-                let request = self.read(body, request::stop).await?.0;
+                let request = self.read_small(body, request::stop).await?;
                 self.contexts.stop(context_by(context)?, request).await?;
                 Ok(Ok(json!({})).into())
             }
@@ -223,7 +223,18 @@ impl Server {
         }
     }
 
-    /// Reads a body, and looks through it on another thread, as it can be large.
+    /// Reads the body of a request without arguments. It waits for no large one, as
+    /// a stop has to come through at once.
+    async fn read_small<T>(
+        &self,
+        body: Incoming,
+        understand: fn(&[u8]) -> Result<T, Error>,
+    ) -> Result<T, Error> {
+        let whole = timeout(self.patience.body, request::read(body, request::SMALL)).await;
+        understand(&whole.map_err(late)??)
+    }
+
+    /// Reads the body of a call, and looks through it on another thread, as it can be large.
     /// Until the guard is dropped, this counts as one of the large ones.
     async fn read<T: Send + 'static>(
         &self,
@@ -233,9 +244,8 @@ impl Server {
         let whole = async {
             let place = self.bodies.acquire().await;
             let place = place.expect("nobody closes it");
-            Ok::<_, Error>((request::read(body).await?, place))
+            Ok::<_, Error>((request::read(body, LARGEST).await?, place))
         };
-        let late = |_| Error::new(408, "timeout", "the request did not arrive in time");
         let whole = timeout(self.patience.body, whole).await;
         let (body, place) = whole.map_err(late)??;
         let size = body.len();
@@ -272,6 +282,10 @@ impl Server {
         drop(place);
         contexts::wait(known?).await
     }
+}
+
+fn late<T>(_: T) -> Error {
+    Error::new(408, "timeout", "the request did not arrive in time")
 }
 
 fn context_by(name: &str) -> Result<Id, Error> {

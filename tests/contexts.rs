@@ -384,6 +384,60 @@ fn a_stop_can_come_before_and_after_its_call() {
 }
 
 #[test]
+fn a_stop_does_not_wait_for_large_requests() {
+    let here = start();
+    let (context, name) = (here.context(), new_id());
+    let running = run(&here, "work", &context, &name, LONG);
+    // All that are read at once, and they never end.
+    let slow: Vec<_> = (0..4)
+        .map(|_| {
+            let mut stream = here.client.connect();
+            let head = here.client.headers();
+            let first = "POST /v1/tools/work HTTP/1.1\r\n";
+            write!(stream, "{first}{head}Content-Length: 1000\r\n\r\n{{").expect("sent");
+            stream
+        })
+        .collect();
+    thread::sleep(Duration::from_millis(200));
+    let (other, late) = (here.context(), new_id());
+    let waits = send(
+        &here.client,
+        "work",
+        &body(&other, &late, &arguments(&late, NOW)),
+    );
+
+    let start = Instant::now();
+    assert_eq!(here.client.stop(&context, &name).status, 200);
+    assert_eq!(read(running).expect("an answer").error(), (422, "stopped"));
+    assert_eq!(here.client.delete(&context).status, 200);
+    let more = here.context();
+    assert_eq!(here.client.delete(&more).status, 200);
+    thread::sleep(Duration::from_millis(200));
+    assert!(start.elapsed() < Duration::from_secs(10));
+    // Or this shows nothing: another call still waits for a place.
+    assert_eq!(done(&late), 0);
+    drop(slow);
+    assert_eq!(good(&read(waits).expect("an answer")), "1");
+}
+
+#[test]
+fn a_request_without_arguments_is_small() {
+    let here = start();
+    let context = here.context();
+    let large = " ".repeat(1_001);
+    let stop = format!("/v1/contexts/{context}/stop");
+    assert_eq!(here.client.post(&stop, &large).error(), (413, "too_large"));
+    for method in ["PUT", "DELETE"] {
+        let first = format!("{method} /v1/contexts/{context}");
+        let reply = here
+            .client
+            .send(&first, &here.client.headers(), large.as_bytes());
+        assert_eq!(reply.expect("an answer").error(), (413, "too_large"));
+    }
+    assert_eq!(here.client.stop(&context, &new_id()).status, 200);
+}
+
+#[test]
 fn the_end_of_a_context_ends_its_call() {
     let here = start();
     let (context, name) = (here.context(), new_id());

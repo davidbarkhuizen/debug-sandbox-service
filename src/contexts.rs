@@ -14,7 +14,7 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tokio::task::{JoinHandle, spawn_blocking};
 use tokio::time::timeout;
 
-use crate::calls::{Calls, Id, Known, Later, Memory, Reply, stopped};
+use crate::calls::{Calls, Id, Known, Later, Memory, Reply, gone, stopped};
 use crate::errors::Error;
 use crate::files::{Folder, Home};
 use crate::log::log;
@@ -81,11 +81,6 @@ fn lock<T>(what: &Mutex<T>) -> MutexGuard<'_, T> {
     what.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-fn gone() -> Error {
-    let message = "the state of this service is gone, with all files in it. Nothing was done";
-    Error::new(404, "no_such_context", message)
-}
-
 fn busy(message: &str) -> Error {
     Error::new(429, "busy", message)
 }
@@ -135,7 +130,11 @@ impl Contexts {
     /// Begins a call, or finds the one that it repeats. Whether somebody waits
     /// for the answer does not matter to the call.
     pub fn begin(&self, order: Order) -> Result<Known, Error> {
-        let context = self.find(order.context)?;
+        self.begin_in(&self.find(order.context)?, order)
+    }
+
+    /// The context can have ended since it was found.
+    fn begin_in(&self, context: &Arc<Context>, order: Order) -> Result<Known, Error> {
         let content = self.numbers.hash_one((order.tool.name, &order.arguments));
         let mut calls = lock(&context.calls);
         if let Some(known) = calls.find(order.request, content)? {
@@ -242,10 +241,74 @@ impl Context {
 
     /// Stops what runs, and deletes the files as soon as that has ended.
     fn end(self: Arc<Self>) -> JoinHandle<()> {
-        lock(&self.calls).stop_running();
+        lock(&self.calls).close();
         spawn_blocking(move || {
             // Waits for the call.
             drop(lock(&self.folder).take());
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs::Permissions;
+    use std::os::unix::fs::PermissionsExt;
+
+    use serde_json::json;
+
+    use super::*;
+    use crate::tools::table::Answer;
+
+    const TOOL: Tool = Tool {
+        name: "trial",
+        description: "For a test",
+        arguments: || json!({}),
+        required: &[],
+        runs: true,
+        seconds: 1,
+        call: |_| Ok(Answer::default()),
+    };
+
+    fn order(request: Id) -> Order {
+        Order {
+            context: 1,
+            request,
+            tool: &TOOL,
+            arguments: Map::new(),
+            size: 1,
+        }
+    }
+
+    #[test]
+    fn a_context_that_ends_after_it_was_found_takes_no_call() {
+        let parent = tempfile::tempdir().expect("a folder");
+        let mode = Permissions::from_mode(0o700);
+        std::fs::set_permissions(parent.path(), mode).expect("changed");
+        let home = Arc::new(Home::new(parent.path()).expect("a folder"));
+        let contexts = Contexts::new(home, Limits::default());
+        let runtime = tokio::runtime::Builder::new_current_thread().build();
+        let runtime = runtime.expect("a runtime");
+        let _inside = runtime.enter();
+        contexts.make(1).expect("made");
+        let context = contexts.find(1).expect("there");
+        let before = contexts.begin_in(&context, order(1)).expect("begun");
+        runtime.block_on(wait(before)).expect("an answer");
+
+        // As long as this is locked, the end cannot delete the files. So nothing
+        // but what is tried here keeps a call from beginning.
+        let folder = lock(&context.folder);
+        let end = context.clone().end();
+        let late = contexts.begin_in(&context, order(2));
+        assert_eq!(
+            late.map_err(|error| error.code).err(),
+            Some("no_such_context")
+        );
+        // One that was carried out has its answer still.
+        let again = contexts.begin_in(&context, order(1));
+        assert!(matches!(again, Ok(Known::Over(_))), "{again:?}");
+        assert!(folder.is_some());
+        drop(folder);
+        runtime.block_on(end).expect("ended");
+        assert!(lock(&context.folder).is_none());
     }
 }

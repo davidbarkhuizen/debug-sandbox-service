@@ -47,6 +47,11 @@ pub fn stopped() -> Error {
     Error::new(422, "stopped", "the user stopped this call")
 }
 
+pub fn gone() -> Error {
+    let message = "the state of this service is gone, with all files in it. Nothing was done";
+    Error::new(404, "no_such_context", message)
+}
+
 /// What is remembered of calls that are over.
 #[derive(Clone, Copy, Debug)]
 pub struct Memory {
@@ -85,6 +90,8 @@ pub struct Calls {
     answers: VecDeque<Id>,
     size: usize,
     running: Option<Id>,
+    /// The context has ended, so nothing new begins.
+    ended: bool,
 }
 
 /// A call that came before.
@@ -103,6 +110,7 @@ impl Calls {
             answers: VecDeque::new(),
             size: 0,
             running: None,
+            ended: false,
         }
     }
 
@@ -136,6 +144,9 @@ impl Calls {
 
     /// Whether another call can begin now.
     pub fn has_room(&mut self, now: Instant) -> Result<(), Error> {
+        if self.ended {
+            return Err(gone());
+        }
         if self.running.is_some() {
             let message = "another call is running in this context. Wait for its end, or stop it";
             return Err(Error::new(429, "busy", message));
@@ -229,6 +240,7 @@ impl Calls {
                 Ok(Some(answer.subscribe()))
             }
             Some(_) => Ok(None),
+            None if self.ended => Err(gone()),
             None => {
                 self.remember(now)?;
                 self.all.insert(id, Call::Stopped { at: now });
@@ -238,8 +250,10 @@ impl Calls {
         }
     }
 
-    /// Stops the call that runs.
-    pub fn stop_running(&self) {
+    /// The context has ended. Stops the call that runs, and lets no other begin:
+    /// nobody could stop that one any more.
+    pub fn close(&mut self) {
+        self.ended = true;
         if let Some(Call::Running { stop, .. }) = self.running.and_then(|id| self.all.get(&id)) {
             stop.ask();
         }
@@ -331,6 +345,29 @@ mod tests {
         assert_eq!(call(&mut calls, 5, 1, later), Ok(()));
         assert_eq!((found(&calls, 1), found(&calls, 2)), ("new", "answer_lost"));
         assert_eq!(calls.size, 1);
+    }
+
+    #[test]
+    fn nothing_begins_after_the_end() {
+        let now = Instant::now();
+        let mut calls = Calls::new(MEMORY);
+        assert_eq!(call(&mut calls, 1, 1, now), Ok(()));
+        let stop = Arc::new(Stop::new().expect("a stop"));
+        calls.begin(2, 0, stop.clone());
+        calls.close();
+        assert!(stop.is_asked());
+        // What it knows has its answer still, and can be stopped.
+        assert_eq!((found(&calls, 1), found(&calls, 2)), ("answer", "running"));
+        assert!(calls.stop(2, now).is_ok_and(|later| later.is_some()));
+        calls.end(reply(1), now);
+        assert_eq!(found(&calls, 2), "answer");
+        // All else is not even remembered.
+        assert_eq!(call(&mut calls, 3, 1, now), Err("no_such_context"));
+        assert_eq!(
+            calls.stop(3, now).map_err(|e| e.code).err(),
+            Some("no_such_context")
+        );
+        assert_eq!(found(&calls, 3), "new");
     }
 
     #[test]

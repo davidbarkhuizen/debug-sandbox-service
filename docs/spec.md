@@ -99,7 +99,7 @@ What is particular to this service:
 - **What is remembered.** The last answer of a context is kept as long as the context. Earlier ones are kept for 5 minutes, but at most 8 MB of them together. If an answer is not there any more, a repeat gets 422 `answer_lost`, and nothing is done again. That a call came is remembered longer: for the last 100,000 calls and stops of a context. If there are more within 5 minutes, the next one gets `busy`.
 - **The same `request_id`** with another tool or other arguments is `invalid_request`.
 - **`stop`** ends a job. The program of a session is stopped where it is, and the session stays. The call that was running is answered with 422 `stopped`, as the common interface wants it. What the program did until then is seen by the next call: `inspect_registers_state` says where it stands. For a call that is over, `stop` does nothing. If it arrives before its call, that call is not carried out.
-- **`DELETE`** during a call ends that too, and it is answered with `stopped`. The answer to `DELETE` comes when the files are deleted.
+- **`DELETE`** during a call ends that too, and it is answered with `stopped`. The answer to `DELETE` comes when the files are deleted. From the moment that a context ends, no call begins in it, also one that came just before: that gets `no_such_context`.
 - **If a call does not end within 5 seconds** after `stop` or `DELETE`, those are answered with 504 `timeout`. It ends later, and until then its context is `busy`.
 - **`email`** is not used, and is not an error.
 - **Each connection is for one request.** The service closes it after the answer. So no client sends a call on one that is just being closed, and then does not know whether the call arrived.
@@ -278,7 +278,7 @@ They are settings of the service. A call can only ask for less.
 | One file, one build folder | 16 MB, 64 MB |
 | What a client sends | 1 MB for a source, 16 MB for one included file, 24 MB for a whole request, with at most 10,000 values, as each takes much more memory than its text. More is `too_large` |
 | Headers of a request | 16 KB, within 5 s |
-| The whole request | Within 60 s. At most 4 are read at once, and others wait |
+| The whole request | Within 60 s. At most 4 calls are read at once, and others wait. Requests to make, stop or end have at most 1,000 bytes, and do not wait for these |
 | Requests of all calls that run, together | 64 MB, as they hold their sources until they end, also if the client is gone. A call that has no room is `busy`, and was not carried out. A call that only repeats another needs no room |
 | Connections at once | 200. Others wait |
 | Contexts, sessions, jobs at once | 8, 4, 4 |

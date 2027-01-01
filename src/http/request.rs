@@ -10,6 +10,9 @@ use crate::errors::Error;
 /// The most bytes of a request.
 pub const LARGEST: usize = 24_000_000;
 
+/// The same for requests without arguments, as they name a call at most.
+pub const SMALL: usize = 1_000;
+
 /// The most bytes that are still read of one that is too large, and thrown away.
 /// If the service closed the connection at once, the client would only see that,
 /// and not the answer.
@@ -19,8 +22,8 @@ const THROWN_AWAY: usize = 150_000_000;
 /// that it can have as text.
 const VALUES: usize = 10_000;
 
-/// Reads the whole body.
-pub async fn read(mut body: Incoming) -> Result<Vec<u8>, Error> {
+/// Reads the whole body, of at most `largest` bytes.
+pub async fn read(mut body: Incoming, largest: usize) -> Result<Vec<u8>, Error> {
     let mut whole = Vec::new();
     let mut size = 0;
     while let Some(frame) = body.frame().await {
@@ -31,14 +34,14 @@ pub async fn read(mut body: Incoming) -> Result<Vec<u8>, Error> {
         size += piece.len();
         if size > THROWN_AWAY {
             break;
-        } else if size > LARGEST {
+        } else if size > largest {
             whole = Vec::new();
         } else {
             whole.extend_from_slice(&piece);
         }
     }
-    if size > LARGEST {
-        let message = format!("a request can have at most {LARGEST} bytes");
+    if size > largest {
+        let message = format!("such a request can have at most {largest} bytes");
         return Err(Error::new(413, "too_large", message));
     }
     Ok(whole)
