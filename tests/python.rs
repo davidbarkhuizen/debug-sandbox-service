@@ -97,6 +97,73 @@ fn files_come_into_folders() {
 }
 
 #[test]
+fn what_start_empty_deleted_is_said() {
+    let dialog = start();
+    let notes = |reply: &Reply| reply.body.get("notes").cloned().unwrap_or_default();
+    let cart = json!([file("shop/cart.py", "")]);
+    let test = json!([file("tests/test_cart.py", "")]);
+    // Nothing was there, or all of it was put again.
+    for _ in 0..2 {
+        let arguments = json!({ "files": cart, "folder": "shop", "start_empty": true });
+        assert_eq!(notes(&dialog.put(arguments)), Value::Null);
+    }
+    let arguments = json!({ "files": test, "folder": "tests", "start_empty": true });
+    let note = notes(&dialog.put(arguments));
+    let wanted = "start_empty deleted files that were there, 1 in all: shop/cart.py. Put again \
+                  what the program still needs. A further call for another folder must not have \
+                  start_empty";
+    assert_eq!(note, json!([wanted]));
+    // Nothing is deleted without it.
+    let arguments = json!({ "files": cart, "folder": "shop" });
+    assert_eq!(notes(&dialog.put(arguments)), Value::Null);
+
+    let many: Vec<_> = (0..6).map(|number| file(&number.to_string(), "")).collect();
+    result(&dialog.put(json!({ "files": many, "folder": "data" })));
+    let arguments = json!({ "files": cart, "folder": "shop", "start_empty": true });
+    let note = notes(&dialog.put(arguments)).to_string();
+    let wanted = "7 in all: data/0, data/1, data/2, data/3, data/4, and more. Put";
+    assert!(note.contains(wanted), "{note}");
+}
+
+#[test]
+fn files_of_a_package_at_the_top_are_noticed() {
+    let dialog = start();
+    let is_noticed = |arguments: Value| {
+        let notes = dialog.put(arguments).body["notes"].to_string();
+        notes.contains("lie in the top folder now")
+    };
+    let package = ["shop/__init__.py", "shop/cart.py", "tests/test_cart.py"];
+    let package = package.map(|path| file(path, ""));
+    assert!(is_noticed(json!({ "files": package })));
+    assert!(!is_noticed(json!({ "files": package, "folder": "shop" })));
+    // Right as it is, also if an __init__.py is there from before.
+    let flat = ["main.py", "cart.py", "test_cart.py", "conftest.py"];
+    let flat = flat.map(|path| file(path, ""));
+    assert!(!is_noticed(json!({ "files": flat })));
+}
+
+/// A model reads the beginning best.
+#[test]
+fn the_description_begins_with_the_folders() {
+    let dialog = start();
+    let info = dialog.here.client.get("/v1/info").body;
+    let tool = &info["tools"][0];
+    let text = tool["description"].as_str().expect("a text");
+    let places = [
+        "one call for each folder",
+        "folder: shop, and one with folder: tests",
+        "start_empty deletes everything",
+        "only in the first call",
+        "Put sources",
+    ];
+    let places = places.map(|part| text.find(part).expect(part));
+    assert!(places.is_sorted(), "{text}");
+    let about = |name: &str| tool["parameters"]["properties"][name]["description"].to_string();
+    assert!(about("folder").contains("one folder for all files of this call"));
+    assert!(about("start_empty").contains("Only for the first of several calls"));
+}
+
+#[test]
 fn what_is_not_possible_changes_nothing() {
     let dialog = start();
     result(&dialog.put(json!({ "files": [file("main.py", "")] })));
