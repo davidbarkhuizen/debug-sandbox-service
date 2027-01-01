@@ -2,7 +2,7 @@
 
 The box `python`: "Check, run and test Python programs in a sandbox". [The rules for all tools](tools.md#2-rules-for-all) hold here too, and [the specification](spec.md) says what stands behind them. All examples are made up to show the form.
 
-**Being built.** A live debugger comes later.
+**All that is described here is built,** but for what is marked. **Not built yet:** a live debugger for Python. It has no description here either.
 
 | Tool | Files | `runs` | Longest, in seconds |
 |---|---|---|---|
@@ -12,6 +12,24 @@ The box `python`: "Check, run and test Python programs in a sandbox". [The rules
 | [`run_python`](#run_python) | | Yes | 130 |
 | [`run_pytest`](#run_pytest) | | Yes | 130 |
 | [`list_python_packages`](#list_python_packages) | | | 20 |
+
+## Requirements
+
+Beside [those of the service](spec.md#3-requirements). [What tests each of them](checks.md#the-python-tools) is in a document of its own.
+
+| ID | Requirement | State |
+|---|---|---|
+| PY-1 | A model can check, run, test and debug a Python program of several files and folders, as the client has it when it sends it | Built, but for debugging |
+| PY-2 | A client needs no code for the Python tools. All of it is in the service, behind the common interface | Built |
+| PY-3 | Checking a program does not run it | Built |
+| PY-4 | A tool that only looks at a stopped program calls none of the program's code. What it did not run is marked | Not built yet |
+| PY-5 | A tool that can run the program's code has `runs`, and its description says so | Built |
+| PY-6 | A large value is cut in the sandbox, before it is sent, and the result says how large it is | Not built yet: it is for the debugger |
+| PY-7 | If a run ends by its limit of time, the result says where each thread was, if the program still can | Built |
+| PY-8 | How a program ended, and which limit it reached, is found out from outside the program. It does not depend on the program or its debugger | Built, without a debugger |
+| PY-9 | A result of tests has each test that was finished, also if a later one never ends or crashes Python | Built. Those that failed are named, and the others are only counted |
+| PY-10 | The model can find out which Python and which packages there are. Nothing is installed by a call | Built |
+| PY-11 | No program changes the files that the next run sees | Built |
 
 ## The program folder
 

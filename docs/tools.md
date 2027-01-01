@@ -1,12 +1,14 @@
 # The tools
 
-The 15 tools for assembler and C, as `GET /v1/info` describes them. How they are called is in the [common interface for tool servers](https://github.com/davidbarkhuizen/yoke/blob/main/docs/spec-tool-servers.md), and what stands behind them in [the specification](spec.md). Not built. The Python tools have [a document of their own](python.md), and the rules of section 2 hold for them too.
+**Not built yet.** These are the 15 tools for assembler and C, as `GET /v1/info` will describe them. How they are called is in the [common interface for tool servers](https://github.com/davidbarkhuizen/yoke/blob/main/docs/spec-tool-servers.md), and what stands behind them in [the specification](spec.md). The Python tools are built, and have [a document of their own](python.md). Of this one, only [section 2](#2-rules-for-all) holds for them too. It says what of it is not built yet.
 
 **How a claim is known:** as in the specification. **[H]** was read in the help text of a program, **[T]** was tried, **[A]** is assumed. All examples are made up to show the form.
 
 ## 1. At a glance
 
-All are in one box, `assembler`: "Build, run and debug assembler and C programs in a sandbox".
+Not built yet.
+
+All will be in one box, `assembler`: "Build, run and debug assembler and C programs in a sandbox".
 
 | Tool | Files | `runs` | Longest, in seconds |
 |---|---|---|---|
@@ -27,18 +29,22 @@ All are in one box, `assembler`: "Build, run and debug assembler and C programs 
 
 ## 2. Rules for all
 
+Built for [the Python tools](python.md), but for the rows and paragraphs that are marked.
+
 ### Arguments
 
 | Kind | Rule |
 |---|---|
-| Names of built files: `output_file`, `input_objects`, `binary_path`, `executable_path`, `target_path` | 1 to 100 letters, digits, `.`, `_` and `-`, beginning with a letter, a digit or `_`. They lie in the build folder of the context. So a name can be neither a path nor an option of a program |
-| `source_code` | At most 64,000 characters. A file in `source_path` has at most 1 MB, and each of `include_files` at most 16 MB, as `.incbin` can need |
-| `source_path`, `include_files` | Files of the client, which sends their content with their paths in the workspace. The last part of a path follows the rule for built files |
+| **Not built yet.** Names of built files: `output_file`, `input_objects`, `binary_path`, `executable_path`, `target_path` | 1 to 100 letters, digits, `.`, `_` and `-`, beginning with a letter, a digit or `_`. They lie in the build folder of the context. So a name can be neither a path nor an option of a program |
+| `source_code` | At most 64,000 characters. **Not built yet:** a file in `source_path` has at most 1 MB, and each of `include_files` at most 16 MB, as `.incbin` can need |
+| **Not built yet.** `source_path`, `include_files` | Files of the client, which sends their content with their paths in the workspace. The last part of a path follows the rule for built files |
 | Lists of texts | At most 32, each at most 1,000 characters. The description of each list says so, as a client may pass on nothing else to its model |
 | Names and values | The same limits. No `=` in a name, and no zero byte in either or in a list |
 | An argument that the tool does not have, or of another type | `invalid_request`. The message names those that there are, and repeats nothing of the call |
-| Addresses | Text in hexadecimal, such as `"0x401000"`. JSON numbers are often read as floating point, which is not exact above 2^53 |
-| Expressions: `start_address`, `report_memory` | Whole numbers, registers, names, and `&` with a name, with `+`, `-` or `*` between them: `$rsp+8`, `&total`, `$rdi+$rcx*8`. No brackets, calls, quotes or `=`. All else is `invalid_request`, and the message names `run_gdb_command`. [Why](spec.md#looking-without-running) |
+| **Not built yet.** Addresses | Text in hexadecimal, such as `"0x401000"`. JSON numbers are often read as floating point, which is not exact above 2^53 |
+| **Not built yet.** Expressions: `start_address`, `report_memory` | Whole numbers, registers, names, and `&` with a name, with `+`, `-` or `*` between them: `$rsp+8`, `&total`, `$rdi+$rcx*8`. No brackets, calls, quotes or `=`. All else is `invalid_request`, and the message names `run_gdb_command`. [Why](spec.md#looking-without-running) |
+
+**Not built yet,** up to the end of this part:
 
 **A source** is `source_code` or `source_path`, and not both. For errors, the file of `source_code` is called `source_code`.
 
@@ -60,7 +66,7 @@ A field `ended` says how a program came to its end:
 | `signal` | `signal` is there, such as `"SIGSEGV"`. `exit_code` is null |
 | `timeout` | Its time was over |
 | `limit` | The program was ended for a limit. `limit` names it: `memory`, `output`, `file_size` |
-| `not_started` | `reason`: `not_found`, `not_executable`, `wrong_format`. If the file is in the build folder and it still says `not_found`, the loader that the program names is not there. `notes` says so |
+| `not_started` | `reason`: `not_found`, `not_executable`, `wrong_format`, `other`. Not built yet: if the file is in the build folder and it still says `not_found`, the loader that the program names is not there, and `notes` says so |
 | `starter_lost` | It is not known. The program has probably attacked its surroundings |
 
 **A limit does not always end a program.** With too many processes, `fork` only fails, and the program goes on. Then `ended` says how it really ended, and `notes` names the limit. If a program ignores the signal for a file that is too large, its write fails, and the result does not say so.
@@ -69,7 +75,7 @@ Text that is not UTF-8 has replacement characters, and `notes` says so.
 
 ### Errors
 
-Besides those of the common interface, all with status 422 unless another is named:
+Besides those of the common interface, all with status 422 unless another is named. Of these, only `no_such_file` and `missing` are built, and [the Python tools](python.md#errors) say what they mean there:
 
 | `code` | When | `message` |
 |---|---|---|
@@ -82,6 +88,8 @@ Besides those of the common interface, all with status 422 unless another is nam
 | `missing`, 424 | A program is not on the machine of the service, or the sandbox does not work | `nasm is not on the machine of the service`; `programs cannot be run safely here` |
 
 ## 3. Building
+
+Not built yet.
 
 ### `assemble_with_gas`
 
@@ -145,6 +153,8 @@ Links object files into a program.
 
 ## 4. Looking at files
 
+Not built yet.
+
 ### `disassemble_with_objdump`
 
 | Argument | Type | Required | |
@@ -165,6 +175,8 @@ Links object files into a program.
 **Result:** `architecture`; `entry_point_address`; `sections`, each with `name`, `address` and `size`; `symbols`, each with `name`, `address` and `type`: `function`, `variable` or `none`. Labels in assembler code often have no type. At most 300 symbols, and `notes` says if there are more.
 
 ## 5. Running
+
+Not built yet.
 
 ### `execute_binary`
 
@@ -200,6 +212,8 @@ Runs a program under `strace`, for at most 30 seconds.
 **Result:** `syscalls`, the lines as `strace` writes them; and the fields of `execute_binary`.
 
 ## 6. Debugging
+
+Not built yet.
 
 One session for each context. It stays between calls until it is closed, or not used for 2 hours. How it works is in [the specification](spec.md#7-sessions).
 
