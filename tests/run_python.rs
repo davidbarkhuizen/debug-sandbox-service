@@ -122,7 +122,13 @@ print(__name__, __file__)
     assert_eq!(run["files_put"], "2 calls ago");
     let run = result(&dialog.call("run_python", json!({ "script_path": "shop/main.py" })));
     assert_eq!(run["exit_code"], 1);
-    assert!(has_note(&run, "shop is in the program"), "{run}");
+    assert!(
+        has_note(
+            &run,
+            "shop is in the program, in the top folder, and was not found"
+        ),
+        "{run}"
+    );
 }
 
 #[test]
@@ -594,4 +600,130 @@ fn the_packages_are_listed() {
         "{version}: {} packages",
         list["packages"].as_object().map_or(0, |all| all.len())
     );
+}
+
+/// Where Python looks for modules, by what a program prints that finds them.
+#[test]
+fn imports_are_looked_for_in_src_too() {
+    let Some(dialog) = start() else { return };
+    let run = |arguments: Value| result(&dialog.call("run_python", arguments));
+    dialog.write("src/shop/__init__.py", "#");
+    dialog.write("src/shop/cart.py", "where = __file__\n");
+    let source = "from shop.cart import where\nprint(where)\n";
+    dialog.write("src/shop/main.py", source);
+    dialog.write("tools/try.py", source);
+    for arguments in [
+        json!({ "script_path": "tools/try.py" }),
+        json!({ "module": "shop.main" }),
+    ] {
+        let run = run(arguments);
+        assert_eq!(run["stdout"], "/work/src/shop/cart.py\n", "{run}");
+    }
+    // The top folder comes first.
+    dialog.write("shop/__init__.py", "#");
+    dialog.write("shop/cart.py", "where = 'top'\n");
+    dialog.write("shop/main.py", source);
+    assert_eq!(run(json!({ "module": "shop.main" }))["stdout"], "top\n");
+
+    // What the call sets counts in place of src.
+    dialog.write("lib/shop.py", "where = 'no package'\n");
+    dialog.write("lib/shelf.py", "where = 'lib'\n");
+    let source = "from shelf import where\nprint(where)\nimport shop.cart\n";
+    dialog.write("tools/shelf_try.py", source);
+    let own = json!({
+        "script_path": "tools/shelf_try.py", "environment_vars": { "PYTHONPATH": "lib" },
+    });
+    let found = run(own);
+    assert_eq!(found["stdout"], "lib\n", "{found}");
+    assert!(
+        has_note(
+            &found,
+            "shop.cart is in the program, in the top folder, but Python found another shop first"
+        ),
+        "{found}"
+    );
+}
+
+#[test]
+fn src_can_be_a_package_itself() {
+    let Some(dialog) = start() else { return };
+    let none = "import os\nprint(os.environ.get('PYTHONPATH'))\n";
+    assert_eq!(dialog.good(none), "None\n");
+    dialog.write("src/__init__.py", "#");
+    dialog.write("src/shop/cart.py", "where = __file__\n");
+    dialog.write("main.py", "from src.shop.cart import where\nprint(where)\n");
+    let run = result(&dialog.call("run_python", json!({ "script_path": "main.py" })));
+    assert_eq!(run["stdout"], "/work/src/shop/cart.py\n", "{run}");
+    // Then it is no place for imports, and the note does not say that it is one.
+    let run = dialog.run("import os\nprint(os.environ.get('PYTHONPATH'))\nimport shop.cart");
+    assert_eq!(run["stdout"], "None\n");
+    assert!(
+        has_note(&run, "shop is in the program, in src, and was not found"),
+        "{run}"
+    );
+    assert!(has_note(&run, "in the top folder. For another"), "{run}");
+}
+
+/// The notes on a module that lies elsewhere, and what they advise.
+#[test]
+fn a_note_says_where_a_module_lies() {
+    let Some(dialog) = start() else { return };
+    dialog.write(
+        "services/billing/shop/cart.py",
+        "def total(all): return sum(all)\n",
+    );
+    dialog.write(
+        "services/billing/shop/main.py",
+        "from shop.cart import total\nprint(total([1, 2]))\n",
+    );
+    // Neither of them is the module, and both come before it.
+    dialog.write("docs/shop/cart.txt", "#");
+    dialog.write("myshop.py", "#");
+    dialog.write("try.py", "import shop.cart\nprint('found')\n");
+    let calls = [
+        json!({ "script_path": "try.py" }),
+        json!({ "module": "shop.main" }),
+        json!({ "module": "shop" }),
+    ];
+    let wanted = [
+        "shop is in the program, in services/billing, and was not found",
+        "A script finds what is in its own folder and in src, and module what is in the top \
+         folder and in src. For another folder, set PYTHONPATH in environment_vars of run_python. \
+         For tests, use module: pytest there",
+    ];
+    for arguments in &calls {
+        let run = result(&dialog.call("run_python", arguments.clone()));
+        let notes = run["notes"].as_array().expect("some");
+        assert_eq!(notes[1..], wanted, "{run}");
+    }
+    for (arguments, output) in calls.iter().zip(["found\n", "3\n"]) {
+        let mut arguments = arguments.clone();
+        arguments["environment_vars"] = json!({ "PYTHONPATH": "services/billing" });
+        let run = result(&dialog.call("run_python", arguments));
+        assert_eq!(run["stdout"], output, "{run}");
+    }
+
+    // A package counts before a folder with the same name.
+    dialog.write("tests/shop/test_cart.py", "#");
+    dialog.write("services/billing/shop/__init__.py", "#");
+    let run = result(&dialog.call("run_python", calls[0].clone()));
+    assert!(has_note(&run, "in services/billing, and"), "{run}");
+    // A part of a module that is there.
+    let run = dialog.run("import json.no_such_part");
+    assert!(
+        has_note(&run, "there is no json.no_such_part in the program"),
+        "{run}"
+    );
+
+    // No note is too long for a client, which can cut it after 300 characters.
+    let name = "n".repeat(97);
+    dialog.write(
+        &format!("{}/{name}.py", vec!["f".repeat(100); 9].join("/")),
+        "#",
+    );
+    let run = dialog.run(&format!("import {name}"));
+    assert!(has_note(&run, "in a folder with a long path, and"), "{run}");
+    let notes = run["notes"].as_array().expect("some").iter();
+    let longest = notes.map(|note| note.as_str().map_or(0, str::len)).max();
+    assert!(longest <= Some(300), "{run}");
 }

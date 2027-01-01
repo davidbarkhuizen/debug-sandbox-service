@@ -69,7 +69,7 @@ A program with a language model in it, or a person's own tool, wants to build a 
 |---|---|
 | **Context** | All that belongs to one dialog of a client: a build folder, a program folder and at most one session. Contexts cannot see each other |
 | **Build folder** | The files that were built in a context |
-| **Program folder** | The files of a [Python program](python.md) in a context, in folders of their own |
+| **Program folder** | The files of a [Python program](python.md) in a context, with the paths that they have in the client's workspace |
 | **Job** | A program that runs to its end: an assembler, a linker, or the client's own program |
 | **Session** | A live debugger with one program |
 | **Stop** | A moment at which the program of a session stands still |
@@ -541,7 +541,7 @@ Without a network, in CI, with the external programs installed there. **CI has t
 - **Starting:** `cc`; a program that is not there, not executable or of a wrong format; `exit(139)` and signal 11 are told apart; a thread of the service that ends; a forged report, and a starter that is killed
 - **Limits:** no end, all processors in use, ignored signals, memory, processes without end, output without end, large files; a limit for all together; a context that makes room for another
 - **Sessions:** each tool in each state; a crash; a loop with a condition; a change of memory; output that looks like GDB's answers; a program that ends GDB, writes to its channel, or blocks all signals; two threads, of which both stand still and can be read; children after `fork`; `detach`, `kill` and `run` as raw commands; a command that takes too long; `int 0x80`; arguments with spaces, quotes and `$`
-- **Python:** each kind of mistake and of result; files that would leave a trace if checking ran them, or that have the names of modules which the check needs; a test that never ends, or that ends Python; results that a test falsifies
+- **Python:** each kind of mistake and of result; files that would leave a trace if checking ran them, or that have the names of modules which the check needs; paths that lead out of the program or are not possible, after which the old files are still there; imports from `src` and from elsewhere; a test that never ends, or that ends Python; results that a test falsifies
 - **Looking without running:** calls of functions, by name and by pointer; `$_shell`; changes of memory and registers; quotes, brackets and line ends; the check of the service refuses all of them. The settings of GDB are tested by themselves, and refuse all but `$_shell`. The program is at the same place, with the same registers and memory, before and after
 - **Addresses:** one from `disassemble_with_objdump` works as a breakpoint, with and without the C library
 - **The common interface:** `tests/interface.rs` has the rules that every tool server has. It needs only an address and a secret: with `TOOL_SERVER=FILE`, it tries a server that runs, by its file for clients. Further: each tool twice with the same `request_id`; a connection that breaks before, during and after a call; the service started anew between a call and its repeat; `stop` before, during and after its call; a second call at the same time; an unknown context

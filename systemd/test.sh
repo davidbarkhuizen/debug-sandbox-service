@@ -240,21 +240,29 @@ call() {
         "$address/tools/$1" | tee target/answer
 }
 ask -X PUT "$address/contexts/$context"
-call put_python_files '{"folder":"shop","files":[{"name":"cart.py","base64":"'"$(base64 -w0 <<'EOF'
+file() { printf '{"path":"%s","base64":"%s"}' "$1" "$(base64 -w0)"; }
+cart=$(file src/shop/cart.py <<'EOF'
 def mean(xs):
     return sum(xs[i] for i in range(len(xs) + 1)) / len(xs)
 EOF
-)"'"}]}'
+)
+tests=$(file tests/test_cart.py <<'EOF'
+from shop.cart import mean
+
+def test_mean():
+    assert mean([1, 2, 6]) == 3
+EOF
+)
+call put_python_files "{\"files\":[$cart,$tests]}"
 call write_python_file '{"path":"main.py","source_code":"from shop.cart import mean\nprint(mean([1, 2, 6]))\nopen(\"left\", \"w\")\n"}'
-call write_python_file '{"path":"test_cart.py","source_code":"from shop.cart import mean\n\ndef test_mean():\n    assert mean([1, 2, 6]) == 3\n"}'
 call run_python '{"script_path":"main.py"}'
 grep -qF 'IndexError: list index out of range' target/answer || fail "it did not fail"
 call run_pytest '{}'
-grep -qF '\"place\":\"shop/cart.py:2\"' target/answer || fail "the test did not fail"
-call write_python_file '{"path":"shop/cart.py","source_code":"def mean(xs):\n    return sum(xs) / len(x)\n"}'
+grep -qF '\"place\":\"src/shop/cart.py:2\"' target/answer || fail "the test did not fail"
+call write_python_file '{"path":"src/shop/cart.py","source_code":"def mean(xs):\n    return sum(xs) / len(x)\n"}'
 call check_python_code '{}'
 grep -qF "undefined name 'x'" target/answer || fail "the mistake was not found"
-call write_python_file '{"path":"shop/cart.py","source_code":"def mean(xs):\n    return sum(xs) / len(xs)\n"}'
+call write_python_file '{"path":"src/shop/cart.py","source_code":"def mean(xs):\n    return sum(xs) / len(xs)\n"}'
 call check_python_code '{}'
 grep -qF '\"problems\":[]' target/answer || fail "a problem is left"
 call run_pytest '{}'

@@ -18,6 +18,7 @@ os.close(nothing)
 
 MOST = 20  # Failures that are sent.
 WORK = "/work"
+SRC = sys.argv.pop(1)  # The second place for imports, or nothing.
 
 
 def send(**fields):
@@ -31,7 +32,7 @@ except ModuleNotFoundError:
     send(missing=True)
     sys.exit()
 send(missing=False)
-sys.path.insert(0, WORK)
+sys.path[:0] = [WORK, SRC] if SRC else [WORK]
 
 
 def cut(text, most):

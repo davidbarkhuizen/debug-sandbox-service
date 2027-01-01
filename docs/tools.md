@@ -33,7 +33,7 @@ All are in one box, `assembler`: "Build, run and debug assembler and C programs 
 |---|---|
 | Names of built files: `output_file`, `input_objects`, `binary_path`, `executable_path`, `target_path` | 1 to 100 letters, digits, `.`, `_` and `-`, beginning with a letter, a digit or `_`. They lie in the build folder of the context. So a name can be neither a path nor an option of a program |
 | `source_code` | At most 64,000 characters. A file in `source_path` has at most 1 MB, and each of `include_files` at most 16 MB, as `.incbin` can need |
-| `source_path`, `include_files` | Files of the client, which sends their content. Their names follow the rule for built files |
+| `source_path`, `include_files` | Files of the client, which sends their content with their paths in the workspace. The last part of a path follows the rule for built files |
 | Lists of texts | At most 32, each at most 1,000 characters. The description of each list says so, as a client may pass on nothing else to its model |
 | Names and values | The same limits. No `=` in a name, and no zero byte in either or in a list |
 | An argument that the tool does not have, or of another type | `invalid_request`. The message names those that there are, and repeats nothing of the call |

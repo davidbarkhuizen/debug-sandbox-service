@@ -33,6 +33,7 @@ sudo systemctl enable --now debug-sandbox-service.socket debug-sandbox-service.s
 - **The address and the secret for clients** are in `/run/debug-sandbox-service/service.json`. Only the group `sandbox-client` can read it. The secret is new at each start
 - **After a new version,** run `setup/setup.sh` again, install the new files in the same way, and then `sudo systemctl daemon-reload && sudo systemctl restart debug-sandbox-service`. Clients get the new secret by themselves. Put the same version on each client
 - **Without the firewall, it does not run.** If `debug-sandbox-firewall.service` is stopped, the service stops too
+- **After a restart,** it starts by itself, with nobody logged in. This was tried on a machine of its own on 1 January 2027: first the firewall came, then the service, then the network, and `setup/check.sh` said that the machine is ready
 
 ### What the unit closes
 

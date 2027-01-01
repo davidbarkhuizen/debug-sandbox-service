@@ -17,7 +17,14 @@ The box `python`: "Check, run and test Python programs in a sandbox". [The rules
 
 A Python program is a tree of files, and not one file. So each context has a **program folder**, empty at first. The model puts files there, and programs see it. It ends with the context.
 
-**The common interface sends only the last part of a file's path,** so that a server does not learn how a workspace looks. But `shop/cart.py` has to be in a folder `shop`, or `import shop.cart` fails. So the model says the folder, and one call is for one folder. Models forget this, so the description begins with it, and [notes](#put_python_files) say when it seems to have gone wrong.
+**Files keep their paths.** The client sends each file with its path in the workspace, and it lies at the same path in the program. So one call is enough for the files of all folders, and a traceback names a path that the model knows. The service checks each path itself, and does not rely on the client.
+
+**Python looks for imports in two places,** in `run_python` and in `run_pytest`:
+
+- **The top folder.** A script has its own folder in place of it, as always in Python
+- **`src`,** if the program has files in it. So a project with `src/shop/cart.py` needs no argument either: `import shop.cart` finds it. With a file `src/__init__.py`, `src` is itself a package, imported as `src.shop`, and then it is no place for imports
+
+For other folders, a call of `run_python` can set `PYTHONPATH`, such as `services/billing`. That counts in place of `src`. Programs that tests start by themselves do not know `src`.
 
 **The program folder can be older than the workspace.** After a file was edited, it has to be put again. Nobody but the model can know that, so the descriptions say it.
 
@@ -33,27 +40,23 @@ A Python program is a tree of files, and not one file. So each context has a **p
 
 ### `put_python_files`
 
-Puts files of the workspace into a folder of the program. An existing file is replaced.
+Copies files of the workspace into the program. They keep their paths. An existing file is replaced.
 
 | Argument | Type | Required | |
 |---|---|---|---|
-| `files` | list of text | yes | Paths in the workspace, 1 to 32. All go into the same folder, by their last part. They need not be text |
-| `folder` | text | no | The program folder itself. One folder for all files of the call, as imports name it |
+| `files` | list of text | yes | Paths in the workspace, 1 to 100. They need not be text |
 | `start_empty` | true or false | no | False. True deletes all files of the program first, in all folders and also those of earlier calls, as after renaming a module. So only the first of several calls can have it |
 
-**Result:** `put`, the new paths; `all_files`, what the program folder now has, at most 100; `file_count`, how many there are. Two files of the same name in one call are `invalid_request`.
+**Result:** `put`, the paths; `all_files`, what the program folder now has, at most 100; `file_count`, how many there are. Two files with the same path in one call are `invalid_request`. The error for a path that is not possible says which file it is by its place in the list.
 
 ```json
-{"folder": "shop", "files": ["src/shop/__init__.py", "src/shop/cart.py"]}
+{"files": ["src/shop/__init__.py", "src/shop/cart.py", "tests/test_cart.py"]}
 ```
 ```json
-{"put": ["shop/__init__.py", "shop/cart.py"], "all_files": ["main.py", "shop/__init__.py", "shop/cart.py"], "file_count": 3}
+{"put": ["src/shop/__init__.py", "src/shop/cart.py", "tests/test_cart.py"], "all_files": ["main.py", "src/shop/__init__.py", "src/shop/cart.py", "tests/test_cart.py"], "file_count": 4}
 ```
 
-`notes` says two things that models did not notice by themselves:
-
-- **`start_empty` deleted files:** how many, the first 5 names, and that a further call for another folder must not have it. A file that the same call put again does not count
-- **Files lie flat:** an `__init__.py` was put into the top folder. It makes a folder a package, and the top folder is none, so a `folder` was most likely forgotten. This is the only sign that counts. Without an `__init__.py`, files of a package look like a project that is flat and right, and the service does not know their folders. Then the note on a missing module helps
+**If `start_empty` deleted files,** `notes` says so, as models did not notice it by themselves: how many, up to 5 of their paths, and that a further call must not have it. A file that the same call put again does not count. Long paths are left out, so that the note has at most 300 characters. A client can cut what is longer.
 
 ### `write_python_file`
 
@@ -86,7 +89,7 @@ Looks for mistakes without running anything: first Python's own compiler, then [
 ```
 
 - **Nothing of the program is run or imported.** Python compiles the files and throws the result away. It starts with `-I` and in another folder, so a file `json.py` of the program is not taken for the module that the check itself needs
-- **A file with the name of a module of Python,** such as `random.py`, gets a warning, if it is in the top folder. It is a frequent mistake: `import random` then finds the wrong one
+- **A file with the name of a module of Python,** such as `random.py`, gets a warning, if it is in the top folder, or in `src` while that is a place for imports. It is a frequent mistake: `import random` then finds the wrong one
 - **Source can be hostile to the compiler too,** so it is checked in a sandbox, with the same limits and 30 s. If Python does not survive a file, or if that takes too long, that is an `error` of this file. `notes` says how many files after it were not checked
 - `ok` does not mean that the program is right, or that the modules that it imports are there. The description says so
 
@@ -117,7 +120,7 @@ An exception that nobody caught is in `stderr`, as Python writes it, with `exit_
  "files_left": [], "files_put": "1 call ago"}
 ```
 
-- **How it is started:** `python3 -B -X faulthandler`, in `/work`. With `PYTHONUNBUFFERED=1`, all that was printed has arrived when the program is ended. `PYTHON_CPU_COUNT=2` makes `os.cpu_count()` fit the limit. `PYTHON_DISABLE_REMOTE_DEBUG=1` turns off attaching from outside. A call can set others
+- **How it is started:** `python3 -B -X faulthandler`, in `/work`. With `PYTHONUNBUFFERED=1`, all that was printed has arrived when the program is ended. `PYTHON_CPU_COUNT=2` makes `os.cpu_count()` fit the limit. `PYTHON_DISABLE_REMOTE_DEBUG=1` turns off attaching from outside. `PYTHONPATH=/work/src` is set if `src` is [a place for imports](#the-program-folder). A call can set others
 - **`stopped_at`:** when the time is over, the program gets `SIGABRT`, and Python writes the stack of each thread. The service takes this text out of `stderr`, at most 50 lines. After 1 s, all is ended. A program that handles or ignores the signal has an empty list. A program can write such a text itself, so it is as little trusted as the rest
 - **`files_left`** comes from the starter, as the service opens nothing that was made in a sandbox. Names can be anything that the program wanted
 
@@ -132,7 +135,11 @@ An exception that nobody caught is in `stderr`, as Python writes it, with `exit_
 | Changing the limit for core files (`resource.setrlimit`) | `ValueError` |
 | More than 64 processes and threads | `RuntimeError` or `BlockingIOError`, and the program goes on |
 
-`notes` explains a missing module, a module that a script cannot find although it is in the program, and a file that is too large. For a missing module of which nothing was put, it names both reasons: its files were not put or lie in another folder, or it is a package that is not installed. The service cannot know which.
+`notes` explains a file that is too large, and a module that was not found:
+
+- **It is in the program:** in which folder, where Python looks, and that `PYTHONPATH` adds a folder. These are two notes, so that none has more than 300 characters
+- **Its first part was found, and the rest is elsewhere:** `shop.cart` is there, but Python found another `shop` first
+- **It is not in the program:** both reasons are named. Its files were not put or lie in another folder, or it is a package that is not installed. The service cannot know which
 
 ### `run_pytest`
 
@@ -164,9 +171,9 @@ Runs tests with [pytest](https://docs.pytest.org).
 - **`place`** is the last line of the program itself that ran, and not one of a library. `message` is the first line of the reason. `details` has at most 2,000 characters: the traceback from that first line of the program on, and what the test printed. Long ones lose their middle
 - **Each test is told as it ends,** by a small plugin of the service. So what was finished is known, also if a later test never ends, or ends Python by `os._exit`. `notes` says it if Python ended before pytest did, as its `exit_code` can be 0 then
 - **The results are only as honest as the program.** The tests run in the same process as pytest and the plugin, so a hostile one can write what it wants. Only `ended`, `exit_code`, `signal`, `limit` and `duration_ms` are known from outside. The description says so. The service reads at most 4 MB of what the plugin tells, in lines of at most 20,000 bytes
-- **How it is started:** as `run_python`, in `/work`, and with `/work` as the first place for imports. pytest itself is loaded before that, so a `json.py` of the program does not break it. `pytest.ini`, `conftest.py` and `pyproject.toml` of the program count. An option there that needs a plugin which is not installed is an error of pytest, in `stderr`
+- **How it is started:** as `run_python`, in `/work`, and with `/work` as the first place for imports. `/work/src` comes right after it, if it is [one](#the-program-folder). pytest itself is loaded before that, so a `json.py` or `src/json.py` of the program does not break it. That is why `src` does not come by `PYTHONPATH` here. `pytest.ini`, `conftest.py` and `pyproject.toml` of the program count. An option there that needs a plugin which is not installed is an error of pytest, in `stderr`
 - **`stdout`** has the short words of pytest, with its warnings. `stderr` says why it could not begin. `stopped_at` leaves out the lines of pytest
-- Other options are left out on purpose. Who needs one runs `module: "pytest"` by `run_python`, and reads its text
+- Other options are left out on purpose. Who needs one, or a `PYTHONPATH`, runs `module: "pytest"` by `run_python`, and reads its text
 
 ### `list_python_packages`
 
@@ -186,7 +193,7 @@ Besides [those of all tools](tools.md#errors):
 
 | `code` | When |
 |---|---|
-| `invalid_request`, 400 | A path that is not possible, two files of the same name, or a path that would be a file and a folder |
+| `invalid_request`, 400 | A path that is not possible, two files with the same path, more than 100 files, or a path that would be a file and a folder |
 | `no_such_file`, 422 | `script_path`, or one of `paths` or `tests`, is not in the program. The message names what is |
 | `missing`, 424 | Python, pyflakes or pytest is not on the machine of the service, or the sandbox does not work. The message says which |
 | `too_large`, 413 | No room in the program folder, or a file that is too large |

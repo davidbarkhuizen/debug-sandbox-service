@@ -7,7 +7,7 @@ use std::time::Duration;
 use serde_json::{Map, Value, json};
 
 use super::arguments::{Argument, Kind};
-use super::python::{environment, explanation, no_such_file, order, ran, run, wrong_path};
+use super::python::{environment, explanation, no_such_file, order, ran, run, src, wrong_path};
 use super::result::add_output;
 use super::table::{Answer, Tool, Work};
 use crate::errors::Error;
@@ -44,12 +44,12 @@ pub const RUN_PYTEST: Tool = Tool {
     name: "run_pytest",
     description: "Runs tests of the Python program with pytest in a sandbox. It sees what \
         put_python_files and write_python_file brought, and not the workspace: put the tests too, \
-        and put files again after an edit. Tests find imports in the top folder of the program. \
-        failures has the first 20 tests that failed, each with the last line of the program that \
-        ran, and with what the test printed. A file that cannot be imported is one of the errors. \
-        unfinished is the test that was running when Python ended or its time was over. The \
-        results come from the process in which the tests run, so a program can falsify them. \
-        There is no internet, and the limits are those of run_python.",
+        and put files again after an edit. Tests find imports in the top folder of the program \
+        and in src. failures has the first 20 tests that failed, each with the last line of the \
+        program that ran, and with what the test printed. A file that cannot be imported is one \
+        of the errors. unfinished is the test that was running when Python ended or its time was \
+        over. The results come from the process in which the tests run, so a program can falsify \
+        them. There is no internet, and the limits are those of run_python.",
     arguments: &[
         Argument {
             name: "tests",
@@ -89,6 +89,9 @@ pub const RUN_PYTEST: Tool = Tool {
 fn run_pytest(work: &mut Work) -> Result<Answer, Error> {
     let given = work.arguments;
     let mut line = vec!["-B", "-X", "faulthandler", "-c", SCRIPT];
+    // Not by PYTHONPATH: then pytest itself would be looked for there.
+    let src = src(work.folder);
+    line.push(src.unwrap_or_default());
     // Short, without colours, and without the failures, which come by the plugin.
     line.extend(["-q", "--tb=short", "-rN", "--no-header", "--color=no"]);
     // Nothing is kept for the next run. Names of tests begin at the top folder.
@@ -160,10 +163,13 @@ fn run_pytest(work: &mut Work) -> Result<Answer, Error> {
         _ => None,
     }
     .map(str::to_owned));
-    let messages: Vec<_> = results.failures.iter().map(Failure::message).collect();
-    let why = messages.join("\n");
-    let places = "Tests find what is in the top folder and in their own";
-    notes.extend(explanation(&why, work.folder, places));
+    // If a conftest.py cannot be loaded, only the output says so.
+    let mut why = String::from_utf8_lossy(&outcome.errors).into_owned();
+    for failure in &results.failures {
+        why += "\n";
+        why += failure.message();
+    }
+    notes.extend(explanation(&why, work.folder, src.is_some()));
     let counts = COUNTS.into_iter().zip(results.counts);
     let counts: Map<_, _> = counts
         .map(|(name, count)| (name.to_owned(), count.into()))

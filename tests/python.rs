@@ -28,10 +28,9 @@ fn start() -> Dialog {
     Dialog { here, context }
 }
 
-/// As yoke sends a file, for its path.
+/// As yoke sends a file.
 fn file(path: &str, content: impl AsRef<[u8]>) -> Value {
-    let name = path.rsplit('/').next();
-    json!({ "name": name, "base64": BASE64_STANDARD.encode(content) })
+    json!({ "path": path, "base64": BASE64_STANDARD.encode(content) })
 }
 
 impl Dialog {
@@ -62,34 +61,58 @@ fn result(reply: &Reply) -> Value {
     serde_json::from_str(text).expect("JSON")
 }
 
-#[test]
-fn files_come_into_folders() {
-    let dialog = start();
-    let reply = dialog.put(json!({
-        "folder": "shop",
-        "files": [file("src/shop/__init__.py", ""), file("src/shop/cart.py", "one = 1\n")],
-    }));
-    let all = json!(["shop/__init__.py", "shop/cart.py"]);
-    assert_eq!(
-        result(&reply),
-        json!({ "put": all, "all_files": all, "file_count": 2 })
-    );
-    assert!(reply.body.get("notes").is_none());
+fn notes(reply: &Reply) -> Value {
+    reply.body.get("notes").cloned().unwrap_or_default()
+}
 
-    // At the top, and not text.
+/// The first call that a model makes by itself, in both trees.
+#[test]
+fn files_keep_their_paths() {
+    for cart in ["shop/cart.py", "src/shop/cart.py"] {
+        let dialog = start();
+        let package = cart.replace("cart.py", "");
+        let all = [
+            format!("{package}__init__.py"),
+            cart.to_owned(),
+            format!("{package}pages.py"),
+            "tests/test_cart.py".to_owned(),
+        ];
+        let files = all.each_ref().map(|path| file(path, path));
+        let reply = dialog.put(json!({ "files": files }));
+        assert_eq!(
+            result(&reply),
+            json!({ "put": all, "all_files": all, "file_count": 4 })
+        );
+        assert_eq!(notes(&reply), Value::Null);
+        for path in all {
+            let content = fs::read_to_string(dialog.folder().join(&path));
+            assert_eq!(content.expect("it"), path);
+        }
+    }
+}
+
+#[test]
+fn files_are_replaced_and_deleted() {
+    let dialog = start();
+    // Not text, and two that differ only by a large letter.
     let bytes: Vec<u8> = (0..=255).collect();
-    let reply = dialog.put(json!({ "files": [file("data/all.bin", &bytes)] }));
-    assert_eq!(result(&reply)["put"], json!(["all.bin"]));
+    let files = [
+        file("data/all.bin", &bytes),
+        file("Shop/cart.py", ""),
+        file("shop/cart.py", "one = 1\n"),
+    ];
+    result(&dialog.put(json!({ "files": files })));
     let arguments = json!({ "path": "shop/cart.py", "source_code": "zwölf = 12\n" });
     let reply = dialog.call("write_python_file", arguments);
-    let all = json!(["all.bin", "shop/__init__.py", "shop/cart.py"]);
+    let all = json!(["Shop/cart.py", "data/all.bin", "shop/cart.py"]);
     let wanted = json!({ "put": ["shop/cart.py"], "all_files": all, "file_count": 3 });
     assert_eq!(result(&reply), wanted);
 
     let folder = dialog.folder();
-    assert_eq!(fs::read(folder.join("all.bin")).expect("it"), bytes);
-    let source = fs::read_to_string(folder.join("shop/cart.py")).expect("it");
-    assert_eq!(source, "zwölf = 12\n");
+    assert_eq!(fs::read(folder.join("data/all.bin")).expect("it"), bytes);
+    let source = |path: &str| fs::read_to_string(folder.join(path)).expect("it");
+    assert_eq!(source("shop/cart.py"), "zwölf = 12\n");
+    assert_eq!(source("Shop/cart.py"), "");
 
     let reply = dialog.put(json!({ "files": [file("a.py", "")], "start_empty": true }));
     assert_eq!(result(&reply)["all_files"], json!(["a.py"]));
@@ -99,113 +122,111 @@ fn files_come_into_folders() {
 #[test]
 fn what_start_empty_deleted_is_said() {
     let dialog = start();
-    let notes = |reply: &Reply| reply.body.get("notes").cloned().unwrap_or_default();
     let cart = json!([file("shop/cart.py", "")]);
     let test = json!([file("tests/test_cart.py", "")]);
     // Nothing was there, or all of it was put again.
     for _ in 0..2 {
-        let arguments = json!({ "files": cart, "folder": "shop", "start_empty": true });
+        let arguments = json!({ "files": cart, "start_empty": true });
         assert_eq!(notes(&dialog.put(arguments)), Value::Null);
     }
-    let arguments = json!({ "files": test, "folder": "tests", "start_empty": true });
-    let note = notes(&dialog.put(arguments));
+    let arguments = json!({ "files": test, "start_empty": true });
     let wanted = "start_empty deleted files that were there, 1 in all: shop/cart.py. Put again \
-                  what the program still needs. A further call for another folder must not have \
-                  start_empty";
-    assert_eq!(note, json!([wanted]));
+                  what the program still needs. A further call must not have start_empty";
+    assert_eq!(notes(&dialog.put(arguments)), json!([wanted]));
     // Nothing is deleted without it.
-    let arguments = json!({ "files": cart, "folder": "shop" });
-    assert_eq!(notes(&dialog.put(arguments)), Value::Null);
+    assert_eq!(notes(&dialog.put(json!({ "files": cart }))), Value::Null);
 
-    let many: Vec<_> = (0..6).map(|number| file(&number.to_string(), "")).collect();
-    result(&dialog.put(json!({ "files": many, "folder": "data" })));
-    let arguments = json!({ "files": cart, "folder": "shop", "start_empty": true });
-    let note = notes(&dialog.put(arguments)).to_string();
-    let wanted = "7 in all: data/0, data/1, data/2, data/3, data/4, and more. Put";
-    assert!(note.contains(wanted), "{note}");
+    // A client can cut a note after 300 characters, and the end says what to do.
+    for (folder, named) in [(4, 5), (40, 3), (99, 1), (899, 0)] {
+        let folder = vec!["d".repeat(99); folder / 100 + 1].join("/")[..folder].to_owned();
+        let paths = (0..6).map(|number| format!("{folder}/{number}"));
+        let paths: Vec<_> = paths.collect();
+        let many: Vec<_> = paths.iter().map(|path| file(path, "")).collect();
+        result(&dialog.put(json!({ "files": many, "start_empty": true })));
+        let note = notes(&dialog.put(json!({ "files": cart, "start_empty": true })));
+        let note = note[0].as_str().expect("one");
+        let names = match named {
+            0 => "their paths are long".to_owned(),
+            named => format!("{}, and more", paths[..named].join(", ")),
+        };
+        assert!(note.contains(&format!("6 in all: {names}. Put")), "{note}");
+        assert!(note.ends_with("must not have start_empty") && note.len() <= 300);
+    }
 }
 
+/// The words that a model goes by.
 #[test]
-fn files_of_a_package_at_the_top_are_noticed() {
-    let dialog = start();
-    let is_noticed = |arguments: Value| {
-        let notes = dialog.put(arguments).body["notes"].to_string();
-        notes.contains("lie in the top folder now")
-    };
-    let package = ["shop/__init__.py", "shop/cart.py", "tests/test_cart.py"];
-    let package = package.map(|path| file(path, ""));
-    assert!(is_noticed(json!({ "files": package })));
-    assert!(!is_noticed(json!({ "files": package, "folder": "shop" })));
-    // Right as it is, also if an __init__.py is there from before.
-    let flat = ["main.py", "cart.py", "test_cart.py", "conftest.py"];
-    let flat = flat.map(|path| file(path, ""));
-    assert!(!is_noticed(json!({ "files": flat })));
-}
-
-/// A model reads the beginning best.
-#[test]
-fn the_description_begins_with_the_folders() {
+fn the_descriptions_say_that_paths_are_kept() {
     let dialog = start();
     let info = dialog.here.client.get("/v1/info").body;
-    let tool = &info["tools"][0];
-    let text = tool["description"].as_str().expect("a text");
-    let places = [
-        "one call for each folder",
-        "folder: shop, and one with folder: tests",
-        "start_empty deletes everything",
-        "only in the first call",
-        "Put sources",
-    ];
-    let places = places.map(|part| text.find(part).expect(part));
-    assert!(places.is_sorted(), "{text}");
-    let about = |name: &str| tool["parameters"]["properties"][name]["description"].to_string();
-    assert!(about("folder").contains("one folder for all files of this call"));
-    assert!(about("start_empty").contains("Only for the first of several calls"));
+    let tool = |name: &str| {
+        let all = info["tools"].as_array().expect("tools");
+        all.iter().find(|tool| tool["name"] == name).expect("it")
+    };
+    let put = tool("put_python_files");
+    let wanted = "Copies files of the workspace into the Python program. They keep their paths: \
+                  shop/cart.py is shop/cart.py there too. So name the files of all folders in one \
+                  call: sources, tests,";
+    let text = put["description"].as_str().expect("a text");
+    assert!(text.starts_with(wanted), "{text}");
+    let arguments = put["parameters"]["properties"].as_object().expect("some");
+    assert_eq!(
+        arguments.keys().collect::<Vec<_>>(),
+        ["files", "start_empty"]
+    );
+    assert_eq!(
+        arguments["files"]["description"],
+        "Paths of files in the workspace, and not of folders. 1 to 100"
+    );
+    // Each says where imports are looked for.
+    let run = &tool("run_python")["parameters"]["properties"];
+    for (text, places) in [
+        (&put["description"], "in the top folder and in src"),
+        (
+            &run["script_path"]["description"],
+            "in the folder of this file and in src",
+        ),
+        (
+            &run["module"]["description"],
+            "in the top folder and in src",
+        ),
+        (
+            &tool("run_pytest")["description"],
+            "in the top folder of the program and in src",
+        ),
+    ] {
+        assert!(text.to_string().contains(places), "{text}");
+    }
 }
 
 #[test]
 fn what_is_not_possible_changes_nothing() {
     let dialog = start();
-    result(&dialog.put(json!({ "files": [file("main.py", "")] })));
+    result(&dialog.put(json!({ "files": [file("main.py", ""), file("old/a.py", "")] })));
     let good = file("good.py", "");
     let wrong = (400, "invalid_request");
     for (arguments, error) in [
         (json!({}), wrong),
         (json!({ "files": [] }), wrong),
         (json!({ "files": ["main.py"] }), wrong),
-        (json!({ "files": [good], "folders": "a" }), wrong),
+        (json!({ "files": [good], "folder": "shop" }), wrong),
         (json!({ "files": [good], "start_empty": "yes" }), wrong),
-        (json!({ "files": [good, file("other/good.py", "")] }), wrong),
+        (json!({ "files": [good, good], "start_empty": true }), wrong),
         (
-            json!({ "files": [good, { "name": "../a.py", "base64": "" }] }),
+            json!({ "files": [{ "name": "good.py", "base64": "" }] }),
             wrong,
         ),
         (
-            json!({ "files": [good, { "name": "/a.py", "base64": "" }] }),
+            json!({ "files": [good, { "path": "a.py", "base64": "!" }] }),
             wrong,
         ),
+        // Both a file and a folder: in one call, and with one from before.
         (
-            json!({ "files": [good, { "name": "a/b.py", "base64": "" }] }),
+            json!({ "files": [good, file("shop", ""), file("shop/a.py", "")], "start_empty": true }),
             wrong,
         ),
-        (json!({ "files": [good, file(".env", "")] }), wrong),
-        (json!({ "files": [good, file("my file.py", "")] }), wrong),
-        (
-            json!({ "files": [good, { "name": "", "base64": "" }] }),
-            wrong,
-        ),
-        (
-            json!({ "files": [good, { "name": "a.py", "base64": "!" }] }),
-            wrong,
-        ),
-        (json!({ "files": [good], "folder": ".." }), wrong),
-        (json!({ "files": [good], "folder": "/shop" }), wrong),
-        (json!({ "files": [good], "folder": "shop/" }), wrong),
-        (json!({ "files": [good], "folder": "main.py" }), wrong),
-        (
-            json!({ "files": [good], "folder": (["a"; 10].join("/")) }),
-            wrong,
-        ),
+        (json!({ "files": [good, file("main.py/a.py", "")] }), wrong),
+        (json!({ "files": [good, file("old", "")] }), wrong),
         (
             json!({ "files": [good, file("large", vec![0; 16_000_001])], "start_empty": true }),
             (413, "too_large"),
@@ -217,9 +238,41 @@ fn what_is_not_possible_changes_nothing() {
         let message = reply.body["error"]["message"].as_str().expect("one");
         assert!(!message.contains("good"), "{message}");
     }
-    let reply = dialog.put(json!({ "files": [good], "folder": ".." }));
-    let message = reply.body["error"]["message"].as_str().expect("one");
-    assert!(message.starts_with("folder is not possible"), "{message}");
+    // The service trusts no client to have looked at the paths.
+    for path in [
+        "",
+        "../a.py",
+        "a/../b.py",
+        "..",
+        "/etc/a",
+        "/a.py",
+        "a//b.py",
+        "a/",
+        "./a.py",
+        "a/./b.py",
+        ".env",
+        "a/.git/config",
+        "-c",
+        "a/-c",
+        "my file.py",
+        "my app/a.py",
+        "a\\b.py",
+        "a\nb.py",
+        "a.py\n",
+        "a\0.py",
+        "\u{7f}",
+        "ä/a.py",
+        &"a".repeat(101),
+        &["a"; 11].join("/"),
+    ] {
+        let arguments = json!({ "files": [good, file(path, "")], "start_empty": true });
+        let reply = dialog.put(arguments);
+        assert_eq!(reply.error(), wrong, "{path:?}");
+        // It names its place, and not the path.
+        let message = reply.body["error"]["message"].as_str().expect("one");
+        let begin = "the path of file 2 is not possible. Paths have at most 10 parts";
+        assert!(message.starts_with(begin), "{message}");
+    }
     for (path, source) in [
         ("../a.py", ""),
         ("/work/a.py", ""),
@@ -234,7 +287,11 @@ fn what_is_not_possible_changes_nothing() {
     // A mistake of the model, and its files are still there.
     let arguments = json!({ "path": "a.py", "source_code": "x".repeat(64_000) });
     let reply = dialog.call("write_python_file", arguments);
-    assert_eq!(result(&reply)["all_files"], json!(["a.py", "main.py"]));
+    assert_eq!(
+        result(&reply)["all_files"],
+        json!(["a.py", "main.py", "old/a.py"])
+    );
+    assert!(!dialog.folder().join("good.py").exists());
 }
 
 #[test]
@@ -251,19 +308,31 @@ fn contexts_do_not_share_files() {
 }
 
 #[test]
-fn a_long_list_is_cut() {
+fn a_call_has_up_to_100_files() {
     let dialog = start();
-    let mut last = Value::Null;
-    for folder in 0..4 {
-        let files = (0..32).map(|number| file(&number.to_string(), ""));
-        let files: Vec<_> = files.collect();
-        let reply = dialog.put(json!({ "folder": folder.to_string(), "files": files }));
-        assert_eq!(reply.body.get("notes").is_some(), folder == 3);
-        last = result(&reply);
-    }
-    assert_eq!(last["file_count"], 128);
+    // The longest paths that there can be. An answer has up to 1,000,000
+    // characters, and this one names each file twice.
+    let folder = vec!["x".repeat(100); 9].join("/");
+    let path = |number: usize| format!("{folder}/{number:0>100}");
+    let files = |numbers: std::ops::Range<usize>| -> Vec<_> {
+        numbers.map(|number| file(&path(number), "")).collect()
+    };
+    let reply = dialog.put(json!({ "files": files(0..101) }));
+    assert_eq!(reply.error(), (400, "invalid_request"));
+    let message = reply.body["error"]["message"].as_str().expect("one");
+    assert_eq!(message, "files has to be a list of 1 to 100 files");
+
+    let reply = dialog.put(json!({ "files": files(0..100) }));
+    assert_eq!(notes(&reply), Value::Null);
+    assert_eq!(result(&reply)["file_count"], 100);
+    let reply = dialog.put(json!({ "files": files(100..200) }));
+    assert_eq!(notes(&reply), json!(["all_files has only the first 100"]));
+    let text = reply.body["text"].as_str().expect("a text");
+    assert!((200_000..1_000_000).contains(&text.len()), "{}", text.len());
+    let last = result(&reply);
+    assert_eq!(last["file_count"], 200);
+    assert_eq!(last["put"][99], path(199));
     assert_eq!(last["all_files"].as_array().map(Vec::len), Some(100));
-    assert_eq!(last["put"].as_array().map(Vec::len), Some(32));
 }
 
 #[test]

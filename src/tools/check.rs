@@ -6,7 +6,7 @@ use std::time::Duration;
 use serde_json::{Value, json};
 
 use super::arguments::{Argument, Kind};
-use super::python::{no_such_file, order, run, wrong_path};
+use super::python::{no_such_file, order, run, src, wrong_path};
 use super::table::{Answer, Tool, Work};
 use crate::errors::Error;
 use crate::files::is_path;
@@ -60,7 +60,16 @@ fn check_python_code(work: &mut Work) -> Result<Answer, Error> {
         return Err(no_such_file("file that ends with .py", work.folder));
     }
     // By -I, nothing of the program is imported.
-    let order = order(work.folder, &["-I", "-B", "-c", SCRIPT]);
+    let order = order(
+        work.folder,
+        &[
+            "-I",
+            "-B",
+            "-c",
+            SCRIPT,
+            src(work.folder).unwrap_or_default(),
+        ],
+    );
     let input = json!(paths).to_string();
     let outcome = run(work, order, input.as_bytes(), Duration::from_secs(30))?;
     read(&outcome, &paths)

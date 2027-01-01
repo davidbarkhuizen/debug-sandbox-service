@@ -12,7 +12,7 @@ use super::result::{add_output, ended, no_outcome, no_sandbox, notes};
 use super::stack;
 use super::table::{Answer, Tool, Toolbox, Work};
 use crate::errors::Error;
-use crate::files::{self, FILES, Folder, ROOM, is_name, is_path};
+use crate::files::{self, FILES, Folder, ROOM, is_path};
 use crate::sandbox::groups::Limits;
 use crate::sandbox::{self, Ended, LARGEST, Order, Outcome, Reason};
 
@@ -24,6 +24,9 @@ const LISTED: usize = 100;
 
 /// How many deleted files are named.
 const DELETED: usize = 5;
+
+/// A client can cut a note after so many characters.
+const NOTE: usize = 300;
 
 pub const PYTHON: Toolbox = Toolbox {
     name: "python",
@@ -40,28 +43,18 @@ pub const PYTHON: Toolbox = Toolbox {
 
 const PUT_PYTHON_FILES: Tool = Tool {
     name: "put_python_files",
-    description: "Copies files of the workspace into the Python program. Folders are not kept, so \
-        make one call for each folder: for shop/cart.py and tests/test_cart.py, one with \
-        folder: shop, and one with folder: tests. start_empty deletes everything, also what \
-        earlier calls brought, so it belongs only in the first call. Put sources, and data that \
-        the program reads, also if it is no text. Programs see these copies, and not the \
-        workspace: after a file was edited, put it again. The files of one call can have about \
-        17 MB together. Nothing is run.",
+    description: "Copies files of the workspace into the Python program. They keep their paths: \
+        shop/cart.py is shop/cart.py there too. So name the files of all folders in one call: \
+        sources, tests, and data that the program reads, also if it is no text. Imports are \
+        looked for in the top folder and in src. A file that is there already is replaced. \
+        Programs see these copies, and not the workspace: after a file was edited, put it again. \
+        The files of one call can have about 17 MB together. Nothing is run.",
     arguments: &[
         Argument {
             name: "files",
-            description: "Paths of files in the workspace, and not of folders. All go into the \
-                one folder of this call, by the last part of their path",
+            description: "Paths of files in the workspace, and not of folders",
             kind: Kind::Files,
             required: true,
-        },
-        Argument {
-            name: "folder",
-            description: "The one folder for all files of this call, as imports name it: shop \
-                for src/shop/cart.py, if it is imported as shop.cart. Leave it out only for \
-                files of the top folder",
-            kind: Kind::Text(PATH),
-            required: false,
         },
         Argument {
             name: "start_empty",
@@ -120,14 +113,15 @@ const RUN_PYTHON: Tool = Tool {
         Argument {
             name: "script_path",
             description: "The file to run, such as main.py. Python looks for imports in the \
-                folder of this file. Either this or module",
+                folder of this file and in src. Either this or module",
             kind: Kind::Text(PATH),
             required: false,
         },
         Argument {
             name: "module",
             description: "The module to run, as by python -m, such as shop.main. Python looks \
-                for imports in the top folder, so this is the way for a file in a package",
+                for imports in the top folder and in src, so this is the way for a file in a \
+                package",
             kind: Kind::Text(PATH),
             required: false,
         },
@@ -201,6 +195,9 @@ const ENVIRONMENT: [(&str, &str); 3] = [
     ("PYTHON_DISABLE_REMOTE_DEBUG", "1"),
 ];
 
+/// The variable with more places for imports.
+const IMPORTS: &str = "PYTHONPATH";
+
 /// Reads the lists of what is installed, and imports none of it.
 const PACKAGES_SCRIPT: &str = "\
 import importlib.metadata, json, platform
@@ -213,36 +210,17 @@ print(json.dumps({'python': platform.python_version(), 'packages': packages}))
 ";
 
 fn put_python_files(work: &mut Work) -> Result<Answer, Error> {
-    let folder = work.arguments.text("folder").unwrap_or_default();
-    if !folder.is_empty() && !is_path(folder) {
-        return Err(wrong_path("folder"));
-    }
     let files = work.arguments.files("files")?;
-    let mut all = Vec::with_capacity(files.len());
     for (file, number) in files.iter().zip(1..) {
-        // The client should send a name only. One with a folder in it is a mistake.
-        if !is_name(&file.name) {
-            return Err(wrong_path(&format!("the name of file {number}")));
+        if !is_path(&file.path) {
+            return Err(wrong_path(&format!("the path of file {number}")));
         }
-        let path = match folder {
-            "" => file.name.clone(),
-            folder => format!("{folder}/{}", file.name),
-        };
-        all.push((path, &*file.content));
     }
-    let all: Vec<_> = all.iter().map(|(path, file)| (&**path, *file)).collect();
-    let mut answer = put(work, &all, work.arguments.flag("start_empty"))?;
-    // It makes a folder a package, and the top folder is none.
-    if all.iter().any(|(path, _)| *path == "__init__.py") {
-        answer.notes.push(
-            "__init__.py is part of a package, but all files of this call lie in the top folder \
-             now, without the folders that they have in the workspace. Put the files of each \
-             package by a call of their own, with folder. start_empty in the first of them \
-             deletes these"
-                .into(),
-        );
-    }
-    Ok(answer)
+    let files: Vec<_> = files
+        .iter()
+        .map(|file| (&*file.path, &*file.content))
+        .collect();
+    put(work, &files, work.arguments.flag("start_empty"))
 }
 
 fn write_python_file(work: &mut Work) -> Result<Answer, Error> {
@@ -293,23 +271,33 @@ fn put(work: &mut Work, files: &[(&str, &[u8])], start_empty: bool) -> Result<An
     let is_gone = |name: &&String| !folder.names().any(|now| now == *name);
     let gone: Vec<_> = before.iter().filter(is_gone).map(String::as_str).collect();
     if !gone.is_empty() {
-        let more = if gone.len() > DELETED {
-            ", and more"
-        } else {
-            ""
-        };
-        notes.push(format!(
-            "start_empty deleted files that were there, {} in all: {}{more}. Put again what the \
-             program still needs. A further call for another folder must not have start_empty",
-            gone.len(),
-            gone[..gone.len().min(DELETED)].join(", ")
-        ));
+        notes.push(deleted(&gone));
     }
     let text = json!({ "put": put, "all_files": all, "file_count": count });
     Ok(Answer {
         text: text.to_string(),
         notes,
     })
+}
+
+/// What `start_empty` deleted. Long paths are left out before the last sentence
+/// is lost, which says what to do.
+fn deleted(gone: &[&str]) -> String {
+    let all = gone.len();
+    let note = |named: usize| {
+        let names = match gone[..named].join(", ") {
+            names if named == all => names,
+            names if named > 0 => format!("{names}, and more"),
+            _ => "their paths are long".to_owned(),
+        };
+        format!(
+            "start_empty deleted files that were there, {all} in all: {names}. Put again what the \
+             program still needs. A further call must not have start_empty"
+        )
+    };
+    let mut fitting = (1..=all.min(DELETED)).rev().map(note);
+    let fitting = fitting.find(|note| note.len() <= NOTE);
+    fitting.unwrap_or_else(|| note(0))
 }
 
 fn run_python(work: &mut Work) -> Result<Answer, Error> {
@@ -336,6 +324,9 @@ fn run_python(work: &mut Work) -> Result<Answer, Error> {
     }
     line.extend(given.texts("arguments"));
     let mut environment = environment();
+    let src = src(work.folder);
+    environment.extend(src.map(|src| (IMPORTS.into(), src.into())));
+    // What the call sets takes the place of all that.
     let more = given.pairs("environment_vars").into_iter();
     environment.extend(more.map(|(name, value)| (name.into(), value.into())));
     let time = Duration::from_secs(given.number("timeout_seconds").unwrap_or(30));
@@ -348,10 +339,19 @@ fn run_python(work: &mut Work) -> Result<Answer, Error> {
     let outcome = run(work, order, input.as_bytes(), time)?;
     let why = String::from_utf8_lossy(&outcome.errors).into_owned();
     let (mut fields, mut notes, outcome) = ran(work, outcome, &[]);
-    let places = "A script finds what is in its own folder, and module what is in the top folder";
-    notes.extend(explanation(&why, work.folder, places));
+    let own = given.pairs("environment_vars");
+    let own = own.iter().any(|(name, _)| *name == IMPORTS);
+    notes.extend(explanation(&why, work.folder, src.is_some() && !own));
     let text = add_output(&mut fields, &mut notes, &outcome.output, &outcome.errors);
     Ok(Answer { text, notes })
+}
+
+/// The second place for imports, after the top folder: `src`, if there are files
+/// in it. With `src/__init__.py` it is itself a package, imported as `src.shop`.
+pub(super) fn src(folder: &Folder) -> Option<&'static str> {
+    let is_there = folder.names().any(|name| name.starts_with("src/"));
+    let is_package = folder.names().any(|name| name == "src/__init__.py");
+    (is_there && !is_package).then_some("/work/src")
 }
 
 /// For all programs of the client.
@@ -396,36 +396,88 @@ pub(super) fn ran(
     (fields, notes, outcome)
 }
 
-/// Explains an error that comes from the sandbox, or that is frequent. `places`
-/// says where modules are looked for.
-pub(super) fn explanation(errors: &str, folder: &Folder, places: &str) -> Option<String> {
+/// Explains an error that comes from the sandbox, or that is frequent.
+/// `in_src` says whether modules were looked for in `src`.
+pub(super) fn explanation(errors: &str, folder: &Folder, in_src: bool) -> Vec<String> {
     // Helpers of Python can write more after the reason.
-    let last = |begin: &str| errors.lines().rev().find(|line| line.starts_with(begin));
-    if last("OSError: [Errno 27] File too large").is_some() {
-        return Some("a file or a piece of shared memory can have at most 16 MB here".into());
+    let is_large = |line: &str| line.starts_with("OSError: [Errno 27] File too large");
+    if errors.lines().any(is_large) {
+        return vec!["a file or a piece of shared memory can have at most 16 MB here".into()];
     }
-    let begin = "ModuleNotFoundError: No module named '";
-    let name = last(begin)?
-        .strip_prefix(begin)?
-        .split(['\'', '.'])
-        .next()?;
+    let Some(name) = errors.lines().rev().find_map(missing) else {
+        return Vec::new();
+    };
     // The program wrote it, so nothing else than a name is repeated.
     if !is_module(name) || name.len() > 100 {
-        return None;
+        return Vec::new();
     }
-    let is_own = folder.names().any(|path| {
-        path.split('/')
-            .any(|part| part == name || part.strip_suffix(".py") == Some(name))
-    });
-    Some(if is_own {
-        format!("{name} is in the program, and was not found from there. {places}")
-    } else {
-        format!(
+    let Some(place) = place(name, folder) else {
+        return vec![format!(
             "there is no {name} in the program, and no package {name} here. If it is part of the \
              program, its files were not put, or lie in another folder. If not, it cannot be \
              installed: list_python_packages names the packages that there are"
-        )
-    })
+        )];
+    };
+    let place = match place {
+        "" => "the top folder",
+        place if place.len() > 100 => "a folder with a long path",
+        place => place,
+    };
+    // Python names all parts only if it has found the first.
+    if let Some((first, _)) = name.split_once('.') {
+        return vec![format!(
+            "{name} is in the program, in {place}, but Python found another {first} first"
+        )];
+    }
+    // `src` is there, and was not looked in.
+    let is_left_out = !in_src && folder.names().any(|name| name.starts_with("src/"));
+    let src = if is_left_out { "" } else { " and in src" };
+    // Two notes, as one could be too long for a client.
+    vec![
+        format!("{name} is in the program, in {place}, and was not found"),
+        format!(
+            "A script finds what is in its own folder{src}, and module what is in the top \
+             folder{src}. For another folder, set PYTHONPATH in environment_vars of run_python. \
+             For tests, use module: pytest there"
+        ),
+    ]
+}
+
+/// The module that was not found, if a line says so: one of a traceback, or what
+/// `python -m` writes.
+fn missing(line: &str) -> Option<&str> {
+    const WORDS: &str = "No module named ";
+    // So pytest writes it, if it cannot load a `conftest.py`.
+    let line = line.strip_prefix("E  ").map_or(line, str::trim_start);
+    let rest = match line.strip_prefix("ModuleNotFoundError: ") {
+        Some(rest) => rest.strip_prefix(WORDS)?,
+        None => {
+            let (_, rest) = line.strip_prefix(PYTHON3)?.split_once(WORDS)?;
+            rest
+        }
+    };
+    let rest = rest.strip_prefix('\'').unwrap_or(rest);
+    rest.split(['\'', ';']).next()
+}
+
+/// The folder of the program in which a module lies, or an empty text for the top
+/// folder. Of several, a module that is no mere folder counts first, such as
+/// `shop` with an `__init__.py` and not `tests/shop`, and then the highest.
+fn place<'a>(name: &str, folder: &'a Folder) -> Option<&'a str> {
+    let name = name.replace('.', "/");
+    let found = folder.names().filter_map(|path| {
+        let stem = path.strip_suffix(".py")?;
+        let (at, _) = path.match_indices(&*name).find(|(at, _)| {
+            let is_begin = *at == 0 || path[..*at].ends_with('/');
+            let rest = &path[at + name.len()..];
+            is_begin && (rest.starts_with('/') || at + name.len() == stem.len())
+        })?;
+        let rest = &path[at + name.len()..];
+        let is_folder = rest != ".py" && rest != "/__init__.py";
+        let place = path[..at].trim_end_matches('/');
+        Some(((is_folder, path[..at].matches('/').count()), place))
+    });
+    found.min_by_key(|(rank, _)| *rank).map(|(_, place)| place)
 }
 
 fn list_python_packages(work: &mut Work) -> Result<Answer, Error> {
