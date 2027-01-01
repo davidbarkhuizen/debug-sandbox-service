@@ -1,0 +1,21 @@
+name: Setup
+
+on:
+  pull_request:
+    paths: ["setup/**", ".github/workflows/setup.yml"]
+  push:
+    branches: [main]
+    paths: ["setup/**", ".github/workflows/setup.yml"]
+
+permissions:
+  contents: read
+
+jobs:
+  setup:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - run: sudo apt-get -qq update && sudo apt-get -qq install -y shellcheck
+      - run: shellcheck setup/*.sh
+      - run: sudo CI=true setup/test.sh
