@@ -72,12 +72,13 @@ mkdir -p target/tmp
 chown -R debug-sandbox target/tmp
 # The account has no home. Some tests look for its name in the sandbox.
 install -d -o debug-sandbox "$CACHE/somebody"
-for one in limits sandbox starter output ending; do
+for one in limits sandbox starter refused output ending; do
     # Left out is what first has to work outside the sandbox, and cannot in this unit:
-    # the internet (PrivateNetwork), /home (ProtectHome), and sudo.
+    # the internet (PrivateNetwork), /home (ProtectHome), rare sockets, and sudo.
     instead /etc/systemd/system "ExecStart=$PWD/$(tests $one) --show-output \
         --skip there_is_no_way_to_the_internet \
-        --skip files_of_the_user_are_not_there --skip a_crash_starts_no_handler" \
+        --skip files_of_the_user_are_not_there \
+        --skip only_three_kinds_of_sockets_can_be_made --skip a_crash_starts_no_handler" \
         Type=oneshot Restart=no TimeoutStartSec=120 "ReadWritePaths=$PWD/target/tmp" \
         "Environment=CI=true FLOODS=1 NEEDS_GROUPS=1 HOME=$CACHE/somebody CARGO_MANIFEST_DIR=$PWD"
     systemctl daemon-reload

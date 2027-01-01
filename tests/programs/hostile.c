@@ -217,6 +217,47 @@ static void crash(void) {
     *(volatile int *)0 = 1;
 }
 
+/* A system call by its number, with up to 3 numbers as arguments. */
+static int call(char **args) {
+    long n[4] = {0};
+    for (int i = 0; i < 4 && args[i]; i++) n[i] = strtol(args[i], 0, 0);
+    return say(syscall(n[0], n[1], n[2], n[3]) == -1);
+}
+
+/* Changes the limit for core files by each way, and says how many worked. The
+ * last ones have bits that the kernel does not look at, and a pointer with zeros
+ * in its lower half. */
+static int core_limit(void) {
+    struct rlimit *limit = mmap((void *)0x100000000, 4096, PROT_READ | PROT_WRITE,
+                                MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0);
+    if (limit != (void *)0x100000000) return say(1);
+    struct rlimit before, after;
+    getrlimit(RLIMIT_CORE, &before);
+    long upper = RLIMIT_CORE | 1L << 32;
+    int worked = 0;
+    worked += !syscall(SYS_setrlimit, RLIMIT_CORE, limit);
+    worked += !syscall(SYS_setrlimit, upper, limit);
+    worked += !syscall(SYS_prlimit64, 0, RLIMIT_CORE, limit, 0);
+    worked += !syscall(SYS_prlimit64, 0, upper, limit, 0);
+    if (syscall(SYS_prlimit64, 0, RLIMIT_CORE, 0, &after)) return say(1);
+    printf("%d worked, %ld to %ld\n", worked, (long)before.rlim_cur, (long)after.rlim_cur);
+    return 0;
+}
+
+/* getpid by the 32-bit way, and by x32. */
+static int other_way(const char *way) {
+    long result = 20;
+    if (!strcmp(way, "x32")) result = syscall(0x40000000 | SYS_getpid);
+    else __asm__ volatile("int $0x80" : "+a"(result) : : "memory", "r8", "r9", "r10", "r11");
+    printf("went on: %d\n", result == getpid());
+    return 0;
+}
+
+static void caught(int number) {
+    printf("caught %d\n", number);
+    fflush(stdout);
+}
+
 /* Lets the kernel start a handler for the crash, if it can. */
 static void crash_loudly(void) {
     struct rlimit none = {0, 0};
@@ -487,6 +528,10 @@ int main(int count, char **args) {
     if (!strcmp(what, "kill")) return say(kill(process(a), atoi(b)));
     if (!strcmp(what, "kill-and-stay")) return say(kill(process(a), atoi(b))), fflush(stdout), sleep(60), 0;
     if (!strcmp(what, "crash")) return crash(), 0;
+    if (!strcmp(what, "call")) return call(args + 2);
+    if (!strcmp(what, "core-limit")) return core_limit();
+    if (!strcmp(what, "other-way")) return other_way(a);
+    if (!strcmp(what, "other-way-caught")) return signal(SIGSYS, caught), other_way(a);
     if (!strcmp(what, "crash-loudly")) return crash_loudly(), 0;
     if (!strcmp(what, "exit")) return atoi(a);
     if (!strcmp(what, "noise")) return noise(atol(a));
