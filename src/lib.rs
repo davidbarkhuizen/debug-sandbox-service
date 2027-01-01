@@ -12,6 +12,7 @@ pub mod files;
 pub mod http;
 pub mod log;
 pub mod problems;
+pub mod remote;
 pub mod sandbox;
 pub mod service;
 pub mod stop;

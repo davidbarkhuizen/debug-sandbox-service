@@ -52,7 +52,8 @@ say() {
     watch=$!
 }
 server=
-trap 'kill $watch $server 2>/dev/null || true' EXIT
+access=
+trap 'kill $watch $server $access 2>/dev/null || true' EXIT
 fail() {
     echo "FAILED: $*" >&2
     journalctl -u "$NAME" -n 60 -o cat --no-pager >&2 || true
@@ -111,6 +112,37 @@ if journalctl --no-pager | grep -qF "$secret"; then fail "the secret is in the j
 systemctl stop $NAME.service
 [[ $(systemctl show -P Result $NAME.service) == success && -z $(ls -A "$CACHE") && ! -e $GROUP &&
     ! -e $CLIENTS ]] || fail "something is left"
+
+say 90 "access tells the clients of each new secret"
+setpriv --reuid sandbox-client --regid sandbox-client --clear-groups \
+    /usr/local/bin/$NAME access >target/lines &
+access=$!
+says() { [[ $(tail -n 1 target/lines) == "$1" ]]; }
+# Read once, as the file can go at any moment.
+another_secret() {
+    local content
+    content=$(cat "$CLIENTS" 2>/dev/null) || return
+    [[ $content != *"$secret"* ]] && says "{\"service\":$content}"
+}
+soon "there is no service" says '{"service":null}'
+systemctl start $NAME.service
+soon "the new secret" another_secret
+secret=$(grep -oE '[0-9a-f]{64}' "$CLIENTS")
+systemctl kill --kill-whom=main --signal=KILL $NAME.service
+soon "the secret after that" another_secret
+if setpriv --reuid nobody --regid nogroup --clear-groups /usr/local/bin/$NAME access |
+    head -n 1 | tee target/refused | grep -F '"secret"'; then
+    fail "access gives others the secret"
+fi
+grep -F 'Permission denied' target/refused || fail "access does not say what is wrong"
+systemctl stop $NAME.service
+soon "the service is gone" says '{"service":null}'
+[[ $(grep -oE '[0-9a-f]{64}' target/lines | sort -u | wc -l) == 2 &&
+    $(grep -c '"secret"' target/lines) == 2 ]] || fail "an old secret came back"
+kill "$access"
+access=
+# Or systemd refuses a start after five others within 10 seconds.
+systemctl reset-failed $NAME.service
 
 # instead FOLDER_OF_UNITS LINE…: other lines for the unit. All else stays as it is.
 instead() {
