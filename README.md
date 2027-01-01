@@ -2,7 +2,7 @@
 
 A service to build, run and debug native programs in a sandbox: over HTTP for any client, with the [common interface for tool servers](https://github.com/davidbarkhuizen/yoke/blob/main/docs/spec-tool-servers.md), and later as an MCP server for agents.
 
-**Status: not built yet.** There are only [the specification](docs/spec.md) and [the description of its tools](docs/tools.md).
+**Status: being built, and not usable yet.** What it will do is in [the specification](docs/spec.md) and [the description of its tools](docs/tools.md).
 
 - **Live debugging:** start a program under GDB, stop it, look at registers and memory, and go on from there, over as many calls as needed
 - **For programs that nobody has checked,** such as those that a language model has just written: no network, no files of the user, and limits on time, memory and processes
