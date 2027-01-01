@@ -85,18 +85,10 @@ pub fn serve(port: Option<u16>) -> io::Result<()> {
 
     // Clients find the service only when this is known.
     let (spawner, home) = (Arc::downgrade(&service.spawner), service.home.clone());
+    // Without it, the service is ending, and nobody asks any more.
     let problems = Problems::new(move || {
-        let works = match spawner
-            .upgrade()
-            .map(|spawner| try_sandbox(&spawner, &home))
-        {
-            Some(Err(why)) => {
-                log(format_args!("no sandbox can be made: {why}"));
-                false
-            }
-            _ => true,
-        };
-        Machine::look(works).problems(TOOLBOXES, is_installed)
+        let spawner = spawner.upgrade();
+        spawner.map_or_else(Vec::new, |spawner| problems_here(&spawner, &home))
     });
 
     let secret = Secret::new()?;
@@ -124,9 +116,18 @@ pub fn serve(port: Option<u16>) -> io::Result<()> {
     result
 }
 
+/// What does not work, or not well, on this machine.
+pub fn problems_here(spawner: &Spawner, home: &Home) -> Vec<String> {
+    let works = try_sandbox(spawner, home);
+    if let Err(why) = &works {
+        log(format_args!("no sandbox can be made: {why}"));
+    }
+    Machine::look(works.is_ok()).problems(TOOLBOXES, is_installed)
+}
+
 /// Whether a program of the system runs in a sandbox. If not, this says why, in
 /// words of the service, of `bwrap` or of Linux.
-pub fn try_sandbox(spawner: &Spawner, home: &Home) -> Result<(), String> {
+fn try_sandbox(spawner: &Spawner, home: &Home) -> Result<(), String> {
     let folder = home.folder().map_err(|error| error.to_string())?;
     let order = Order {
         work: folder.path().to_owned(),

@@ -578,9 +578,16 @@ fn an_old_context_makes_room() {
         )
     };
     let (good, gone) = ((200, String::new()), (404, "no_such_context".to_owned()));
+    let name = new_id();
+    let repeated = || {
+        let call = arguments(&name, NOW);
+        code(&here.client.call("work", &all[0], &name, &call))
+    };
+    assert_eq!(repeated(), good);
     here.clock.move_on(room / 2);
-    // Each of these counts as using it: a call, a stop, and making it again.
-    assert_eq!(call(&all[0]), good);
+    // Each of these counts as using it: a call, also a repeated one, a stop, and
+    // making it again.
+    assert_eq!(repeated(), good);
     assert_eq!(here.client.stop(&all[1], &new_id()).status, 200);
     assert_eq!(here.client.make(&all[2]).status, 200);
     here.clock.move_on(room / 2 - SECOND);
@@ -701,12 +708,15 @@ fn answers_that_nobody_takes_are_few() {
     let mut waiting = vec![run(&here, "large", &context, &name, NOW)];
     waiting.extend((1..16).map(|_| send(&here.client, "large", &whole)));
     thread::sleep(Duration::from_millis(300));
-    let next = new_id();
+    let (other, next) = (here.context(), new_id());
     let call = || {
         here.client
-            .call("work", &context, &next, &arguments(&next, NOW))
+            .call("work", &other, &next, &arguments(&next, NOW))
     };
-    assert_eq!((call().error(), done(&next)), ((429, "busy"), 0));
+    let busy = call();
+    assert_eq!((busy.error(), done(&next)), ((429, "busy"), 0));
+    let message = busy.body.to_string();
+    assert!(message.contains("do not take their answers"), "{message}");
     // All but calls goes on.
     assert_eq!(here.client.get("/v1/info").status, 200);
     assert_eq!(here.client.stop(&context, &new_id()).status, 200);
