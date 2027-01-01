@@ -2,7 +2,16 @@
 
 A service to build, run and debug programs in a sandbox, over HTTP and later as an MCP server. Below, it is called **the service**.
 
-Proposed on 30 December 2026, approved in general by the owner, and revised after an independent review on the same day. Revised again on 31 December 2026 after a second review: it now has the common interface for tool servers, in place of one of its own ([section 16](#16-decisions-and-open-questions)). Corrected on 1 January 2027, when the work was planned. Being built: the sandbox, the interface, [the Python tools](python.md) but the debugger, and both ends of [the connection from another machine](#from-another-machine-ssh-with-certificates) are there. The needs behind it came from [yoke](https://github.com/davidbarkhuizen/yoke), an LLM-integrated work environment for the terminal, which will be its first client. It can be read without knowing yoke. The 15 tools are described in [a document of their own](tools.md).
+Proposed on 30 December 2026, approved in general by the owner, and revised after an independent review on the same day. Revised again on 31 December 2026 after a second review: it now has the common interface for tool servers, in place of one of its own ([section 16](#16-decisions-and-open-questions)). Corrected on 1 January 2027, when the work was planned. The needs behind it came from [yoke](https://github.com/davidbarkhuizen/yoke), an LLM-integrated work environment for the terminal, which will be its first client. It can be read without knowing yoke. The 15 tools for assembler and C are described in [a document of their own](tools.md), and [those for Python](python.md) too.
+
+**What is built, and what is not.** This document describes the whole. What is missing is marked **not built yet**, and all else is there.
+
+| Built | Not built yet |
+|---|---|
+| The sandbox, its limits, and the list of refused system calls | Sessions of a debugger, with GDB or for Python |
+| The common interface: access, contexts, repeating, stopping | The box `assembler`: building, looking at files, running with `strace` |
+| [6 tools for Python](python.md): files, checking, running, tests, packages | The adapter for MCP |
+| The units, and the connection from another machine | |
 
 **How a claim is known:** **[T]** was tried on one x86-64 machine with Ubuntu 26.04, with small programs. **[H]** was read in the help text of a program. **[V]** was read in a manual or in the documentation of Linux. **[A]** is assumed. All examples are made up to show the form.
 
@@ -10,7 +19,7 @@ Proposed on 30 December 2026, approved in general by the owner, and revised afte
 
 A program with a language model in it, or a person's own tool, wants to build a native program, run it, and look at it closely while it runs. The service does this for them, in a sandbox: over HTTP for any program, and by the Model Context Protocol (MCP) for the agents that speak it.
 
-- **A live debugger is the centre of it.** A client starts a program under a debugger, stops it, looks at registers and memory, decides, and goes on from there, over as many calls as it needs. The state is kept between them.
+- **A live debugger is the centre of it** (not built yet). A client starts a program under a debugger, stops it, looks at registers and memory, decides, and goes on from there, over as many calls as it needs. The state is kept between them.
 - **Fine control.** One call does one thing: one instruction, one region of memory, one breakpoint. A competent model decides after each look. Running a whole script again from the start for each question would repeat work, and would lose a state that took long to reach or does not come twice.
 - **Untrusted programs.** What is built and run was often written by a model a moment ago. Nobody has checked it.
 
@@ -27,17 +36,18 @@ A program with a language model in it, or a person's own tool, wants to build a 
 
 ## 2. Scope
 
-**Version 1**
+**Version 1.** The first release, 0.1.0, will have less: what [is built](#debug-sandbox-service-specification).
 
 - Linux on x86-64; programs for x86-64
-- Building from assembler (GNU, NASM) and C
-- Running, with input, output, a time limit, and optionally a list of system calls
+- Checking, running and testing Python programs
+- Building from assembler (GNU, NASM) and C: not built yet
+- Running, with input, output and a time limit. Not built yet: programs that were built here, and a list of system calls
 - The [common interface for tool servers](https://github.com/davidbarkhuizen/yoke/blob/main/docs/spec-tool-servers.md), and no other
-- Live debugging with GDB
-- Looking at files: disassembly, headers, symbols
+- Live debugging with GDB: not built yet
+- Looking at files: disassembly, headers, symbols: not built yet
 - Running on the client's machine, or on another one in the same private network ([section 9](#9-where-it-runs-and-who-may-use-it))
 
-**Planned for, but not in version 1:** an adapter for MCP ([section 12](#12-the-mcp-adapter)), which comes next; other languages (Rust, C++), 32-bit programs, profiling (`perf`), memory checking (Valgrind).
+**Planned for, but not in version 1:** an adapter for MCP ([section 12](#12-the-mcp-adapter)); a debugger for Python; other languages (Rust, C++), 32-bit programs, profiling (`perf`), memory checking (Valgrind).
 
 **Left out of version 1, and possible later:** a second interface with workspaces, jobs and sessions as resources; folders of includes; a terminal for the program; several sessions in one context.
 
@@ -45,39 +55,42 @@ A program with a language model in it, or a person's own tool, wants to build a 
 
 ## 3. Requirements
 
-| ID | Requirement |
-|---|---|
-| SVC-1 | A client can build, run and debug a program with nothing but HTTP and JSON |
-| SVC-2 | A debugger session keeps its state between calls, until the client ends it or it has not been used for a set time |
-| SVC-3 | Each action of the debugger is a call of its own: start, step, continue, registers, memory, and any command of GDB. A call that takes long can be stopped |
-| SVC-4 | Each stop says where the program is, why it stopped and what changed. A client can ask for more in the same call |
-| SVC-5 | A repeated or late call never does its work twice, also if the service was started anew in between |
-| SVC-6 | Everything that a client causes to start runs in a sandbox: no network, no files of the user, no environment of the user. Without a working sandbox, nothing is started |
-| SVC-7 | Time, memory, processes, files and output are limited, for each context and for all together. The client is told which limit was reached |
-| SVC-8 | Nothing survives its owner: ending a session, a context or the service ends all processes below it and deletes their files |
-| SVC-9 | Only a client with the secret can use the service, and no web page can |
-| SVC-10 | An answer has the same form each time. What was cut off is marked |
-| SVC-11 | A missing external program is named, and the rest goes on working. The service installs nothing |
-| SVC-12 | The service writes neither sources, nor input or output of programs, to its log |
-| SVC-13 | All that the service can do is there over HTTP. The MCP adapter only translates, and can do nothing that a client of the HTTP interface cannot |
-| SVC-14 | The service can run on another machine than its clients. Then everything between them is encrypted, and each side can tell that the other is the right one, by certificates of SSH |
-| SVC-15 | The service has the common interface for tool servers. A client that knows it needs no code for this service |
+[What tests each of them](checks.md) is in a document of its own. The Python tools have [further ones](python.md#requirements).
+
+| ID | Requirement | State |
+|---|---|---|
+| SVC-1 | A client can build, run and debug a program with nothing but HTTP and JSON | For Python, but for debugging |
+| SVC-2 | A debugger session keeps its state between calls, until the client ends it or it has not been used for a set time | Not built yet |
+| SVC-3 | Each action of the debugger is a call of its own: start, step, continue, registers, memory, and any command of GDB. A call that takes long can be stopped | Not built yet, but for stopping a call |
+| SVC-4 | Each stop says where the program is, why it stopped and what changed. A client can ask for more in the same call | Not built yet |
+| SVC-5 | A repeated or late call never does its work twice, also if the service was started anew in between | Built |
+| SVC-6 | Everything that a client causes to start runs in a sandbox: no network, no files of the user, no environment of the user. Without a working sandbox, nothing is started | Built |
+| SVC-7 | Time, memory, processes, files and output are limited, for each context and for all together. The client is told which limit was reached | Built, but for sessions |
+| SVC-8 | Nothing survives its owner: ending a session, a context or the service ends all processes below it and deletes their files | Built, but for sessions |
+| SVC-9 | Only a client with the secret can use the service, and no web page can | Built |
+| SVC-10 | An answer has the same form each time. What was cut off is marked | Built |
+| SVC-11 | A missing external program is named, and the rest goes on working. The service installs nothing | Built |
+| SVC-12 | The service writes neither sources, nor input or output of programs, to its log | Built |
+| SVC-13 | All that the service can do is there over HTTP. The MCP adapter only translates, and can do nothing that a client of the HTTP interface cannot | Built. The adapter is not |
+| SVC-14 | The service can run on another machine than its clients. Then everything between them is encrypted, and each side can tell that the other is the right one, by certificates of SSH | Built |
+| SVC-15 | The service has the common interface for tool servers. A client that knows it needs no code for this service | Built |
 
 ## 4. Terms
 
 | Term | Meaning |
 |---|---|
-| **Context** | All that belongs to one dialog of a client: a build folder, a program folder and at most one session. Contexts cannot see each other |
-| **Build folder** | The files that were built in a context |
+| **Context** | All that belongs to one dialog of a client: a program folder, and later a build folder and at most one session. Contexts cannot see each other |
+| **Build folder** | The files that were built in a context. Not built yet |
 | **Program folder** | The files of a [Python program](python.md) in a context, with the paths that they have in the client's workspace |
-| **Job** | A program that runs to its end: an assembler, a linker, or the client's own program |
-| **Session** | A live debugger with one program |
-| **Stop** | A moment at which the program of a session stands still |
+| **Job** | A program that runs to its end: Python with the client's program, and later an assembler, a linker, or what they have built |
+| **Session** | A live debugger with one program. Not built yet |
+| **Stop** | A moment at which the program of a session stands still. Not built yet |
 
 ```
-service ── context ─┬─ build folder
-                    ├─ a job       (build, run, look at a file)
-                    └─ a session   (live debugger)
+service ── context ─┬─ program folder
+                    ├─ build folder (not built yet)
+                    ├─ a job        (check, run, test; later also build, look at a file)
+                    └─ a session    (live debugger: not built yet)
 ```
 
 ## 5. The interface
@@ -86,8 +99,8 @@ The service has the [common interface for tool servers](https://github.com/david
 
 | Request | |
 |---|---|
-| `GET /v1/info` | The boxes `assembler`, with [15 tools](tools.md), and [`python`](python.md), `"context": true`, and `problems` |
-| `PUT /v1/contexts/{context}` | Makes a context, with an empty build folder |
+| `GET /v1/info` | The box [`python`](python.md), with 6 tools, `"context": true`, and `problems`. Not built yet: the box `assembler`, with [15 tools](tools.md) |
+| `PUT /v1/contexts/{context}` | Makes a context, with an empty program folder |
 | `POST /v1/tools/{tool}` | Calls a tool |
 | `POST /v1/contexts/{context}/stop` | Stops a call that is running |
 | `DELETE /v1/contexts/{context}` | Ends all that runs in a context, and deletes its files |
@@ -99,15 +112,15 @@ What is particular to this service:
 - **A broken connection means nothing:** the work goes on, and the answer is kept for the repeat. Only `stop` stops it, and the end of the context.
 - **What is remembered.** The last answer of a context is kept as long as the context. Earlier ones are kept for 5 minutes, but at most 8 MB of them together. If an answer is not there any more, a repeat gets 422 `answer_lost`, and nothing is done again. That a call came is remembered longer: for the last 100,000 calls and stops of a context. If there are more within 5 minutes, the next one gets `busy`.
 - **The same `request_id`** with another tool or other arguments is `invalid_request`.
-- **`stop`** ends a job, with all its processes, at once. The program of a session is stopped where it is, and the session stays. The call that was running is answered with 422 `stopped`, as the common interface wants it. What the program did until then is seen by the next call: `inspect_registers_state` says where it stands. For a call that is over, `stop` does nothing. If it arrives before its call, that call is not carried out.
+- **`stop`** ends a job, with all its processes, at once. The call that was running is answered with 422 `stopped`, as the common interface wants it. Not built yet: the program of a session is stopped where it is, and the session stays. What the program did until then is seen by the next call, as `inspect_registers_state` says where it stands. For a call that is over, `stop` does nothing. If it arrives before its call, that call is not carried out.
 - **`DELETE`** during a call ends that too, and it is answered with `stopped`. The answer to `DELETE` comes when the files are deleted. From the moment that a context ends, no call begins in it, also one that came just before: that gets `no_such_context`.
-- **If a call does not end within 5 seconds** after `stop` or `DELETE`, those are answered with 504 `timeout`. It ends later, and until then its context is `busy`.
+- **If a call does not end within 5 seconds** after `stop` or `DELETE`, those are answered with 504 `timeout`. It ends later. Until then, after `stop`, its context is `busy`. After `DELETE`, the context is gone at once, and its files are deleted when the call has ended.
 - **`email`** is not used, and is not an error.
 - **Each connection is for one request.** The service closes it after the answer. So no client sends a call on one that is just being closed, and then does not know whether the call arrived.
 - **Further errors:** 404 `not_found` and 405 `wrong_method` for other paths and methods, and 408 `timeout` for a request that did not arrive in time.
-- **`problems`** names missing programs of `/usr/bin` with the tools that need them (a missing package of Python is named by the call that needs it), a sandbox that does not work, handlers for crashes that are on, `ptrace_scope` 0, and a machine that is too small for the limits. The service looks at its start, before clients can find it, and then every 5 minutes: clients ask often, and looking starts a program in a sandbox. There are at most 10, of 200 characters, the worst first. Why there is no sandbox is in the log.
+- **`problems`** names missing programs of `/usr/bin` with the tools that need them (a missing package of Python is named by the call that needs it), a sandbox that does not work, handlers for crashes that are on, `ptrace_scope` 0 (which matters only for a debugger), and a machine that is too small for the limits. The service looks at its start, before clients can find it, and then every 5 minutes: clients ask often, and looking starts a program in a sandbox. There are at most 10, of 200 characters, the worst first. Why there is no sandbox is in the log.
 
-**A failure of the client's program is no error of the service.** An assembler that finds a mistake, a program that crashes and one that runs out of time are results, with status 200.
+**A failure of the client's program is no error of the service.** A test that fails, a program that crashes and one that runs out of time are results, with status 200.
 
 ## 6. Building and running
 
@@ -117,15 +130,17 @@ From outside `bwrap`, a crash by signal 11 and a program that calls `exit(139)` 
 
 **The report can be attacked.** With a pipe, a program wrote a false report into it, through `/proc` [T]. So:
 
-- **All channels out of the sandbox that have to be trusted are pairs of sockets:** those of the starter, of GDB and of `strace`. They are closed in the program that is started
-- **`strace` writes to its standard error, and that is the socket.** With `-o`, it cannot write to one: `No such device or address` [T]. A shell between `strace` and the program gives the program its own output. The calls of that shell, before the second `execve`, are left out. The service reads the socket all the time: if nobody reads, `strace` and the program stand still [T]
+- **All channels out of the sandbox that have to be trusted are pairs of sockets:** that of the starter, and later those of GDB and of `strace`. They are closed in the program that is started. The file that was built, and the list of files that a program left, come by a pipe that only the starter has
+- **Not built yet: `strace` writes to its standard error, and that is the socket.** With `-o`, it cannot write to one: `No such device or address` [T]. A shell between `strace` and the program gives the program its own output. The calls of that shell, before the second `execve`, are left out. The service reads the socket all the time: if nobody reads, `strace` and the program stand still [T]
 - The starter is closed to the other processes of the sandbox (`PR_SET_DUMPABLE` 0): its open files, its memory and its environment cannot be read [T]. The program is in a group of processes of its own, so that a signal to that group does not reach the starter
 - **What the tests of a Python program tell** ([`run_pytest`](python.md#run_pytest)) comes by a pipe, which takes the place of their standard input. Who tells it is in one process with the program, so nothing could protect it, and nothing is built on it
-- The service takes one report, only from the starter, and treats it as untrusted, as all that comes from inside. It has at most 64 bytes and one of a few forms. All else counts as `starter_lost`
+- The service takes reports only from the starter, each kind once, and treats them as untrusted, as all that comes from inside. Each has at most 64 bytes and one of a few forms. All else counts as `starter_lost`
 - Once the program is over, the service ends the sandbox. So a child that holds the output open does not hold up the answer [T]
 - A program can still end the starter. Then the result says `starter_lost`, and not that all went well
 
 ### How building works
+
+**No tool builds anything yet.** The sandbox can do steps 2 and 3, and `tests/output.rs` tries them, also with the hostile builders below. Steps 1 and 4 belong to the tools.
 
 | Step | |
 |---|---|
@@ -139,6 +154,8 @@ From outside `bwrap`, a crash by signal 11 and a program that calls `exit(139)` 
 **Building is running hostile code,** and is held only by the sandbox: `.incbin` and `#include` can put any readable file into the output, an error message can quote it, `@file` gets round any check of `flags`, and `-wrapper` makes `gcc` run any program [T]. That some flags are refused is for clarity, and is no protection.
 
 ## 7. Sessions
+
+**Not built yet,** all of this section. What is marked [T] was tried by hand with GDB, and not with the service.
 
 ### States
 
@@ -208,7 +225,9 @@ An action in a session took 0.2 to 7 ms, and starting GDB about 0.2 s [T]. For a
 
 ## 8. The sandbox
 
-Made with `bwrap` (Bubblewrap) for each job and each session. No argument of a call changes it.
+Made with `bwrap` (Bubblewrap) for each job, and later for each session. No argument of a call changes it.
+
+**The two columns:** no tool uses the first one yet, as [nothing is built](#how-building-works). `check_python_code` and `list_python_packages` have the last one as it is, with the program folder as `/work`.
 
 **A Python program,** also one under test, has the same as the last column, with three differences:
 
@@ -252,15 +271,15 @@ Made with `bwrap` (Bubblewrap) for each job and each session. No argument of a c
 
 **What works with it [T]:** GDB with breakpoints, watchpoints and single steps; `strace`; `cc`, `as`, `ld`, `nasm` and `objdump`; and ordinary Python: threads, `subprocess`, `multiprocessing` with `fork`, `spawn` and `forkserver`, shared memory, sockets within the sandbox, `asyncio`, `sqlite3`, and a memory map of 4 GB of which hardly any is used. `ptrace` and `personality` are left, as GDB needs them.
 
-**`int 0x80` is a frequent mistake of models** in 64-bit code. If the program just disappeared, nobody would know why. So it is refused with `SECCOMP_RET_TRAP`: the program gets the signal `SIGSYS`, and the result says `int 0x80 is not allowed here: use syscall`. A program can also send itself that signal, and then the result says the same. **In a debugger, the program then stands after the instruction,** and not at it. The address in `$_siginfo` is that one too [T]. The instruction has 2 bytes, so the service names the address 2 before it in `notes`.
+**`int 0x80` is a frequent mistake of models** in 64-bit code. If the program just disappeared, nobody would know why. So it is refused with `SECCOMP_RET_TRAP`: the program gets the signal `SIGSYS`, and the result says `int 0x80 is not allowed here: use syscall`. A program can also send itself that signal, and then the result says the same. **In a debugger, the program then stands after the instruction,** and not at it. The address in `$_siginfo` is that one too [T]. Not built yet: the instruction has 2 bytes, so the service names the address 2 before it in `notes`.
 
-**What was tried [T]:** GDB, by its machine interface, in such a sandbox, with the list of system calls and in control groups with limits of memory. It started a program, made single steps, kept its state while idle, read registers and memory, and ran it to the end. **Not tried:** floods of processes, a unit of the system for an account without a login, and Ubuntu 24.04.
+**What was tried by hand [T]:** GDB, by its machine interface, in such a sandbox, with the list of system calls and in control groups with limits of memory. It started a program, made single steps, kept its state while idle, read registers and memory, and ran it to the end. **Not tried:** Ubuntu 24.04. Floods of processes, and the unit of the system for an account without a login, are tried in CI by now (`tests/limits.rs`, `systemd/test.sh`).
 
 **What remains.** A sandbox shares the kernel with the rest of its machine. A program that uses a defect of Linux could get out of it, and would then have what the service's account has on that machine. Two things make that matter less: a machine of its own for the service ([section 9](#9-where-it-runs-and-who-may-use-it)), which has nothing on it worth taking, and later a virtual machine in the place of `bwrap`, behind the same interface.
 
-**GDB is inside, with the program.** A hostile program could attack GDB, or imitate it. So the service treats everything from GDB as untrusted input, and the program's output goes through a channel of its own. That is not enough: **with pipes, the program opened GDB's output by `/proc`, and wrote a false stop into it. With a pair of sockets, it could not** [T]. So GDB is connected by sockets, as are the starter and `strace` ([section 6](#the-service-as-a-starter)). The service also needs `kernel.yama.ptrace_scope` of at least 1, or a program could change GDB's memory [A], and `info` reports it. A program can still end GDB. That is a session closed as `debugger_lost`.
+**GDB will be inside, with the program** (not built yet). A hostile program could attack GDB, or imitate it. So the service treats everything from GDB as untrusted input, and the program's output goes through a channel of its own. That is not enough: **with pipes, the program opened GDB's output by `/proc`, and wrote a false stop into it. With a pair of sockets, it could not** [T]. So GDB gets sockets, as the starter has them and `strace` will ([section 6](#the-service-as-a-starter)). The service also needs `kernel.yama.ptrace_scope` of at least 1, or a program could change GDB's memory [A], and `info` reports it. A program can still end GDB. That is a session closed as `debugger_lost`.
 
-GDB starts with `-nx`, `auto-load off` and `debuginfod enabled off`.
+Not built yet: GDB starts with `-nx`, `auto-load off` and `debuginfod enabled off`.
 
 **Handlers for crashes** run outside the sandbox. On Ubuntu, `apport` gets each program that crashes [T], and might keep its memory. The guide for setting up turns that off, and `info` warns if it is on.
 
@@ -270,29 +289,32 @@ GDB starts with `-nx`, `auto-load off` and `debuginfod enabled off`.
 
 ### Limits
 
-They are settings of the service. A call can only ask for less.
+They are fixed in the source, and no setting changes them yet. A call can set only the time, up to its limit.
 
-| | Default |
+| | |
 |---|---|
-| Time of a building job | 30 s |
-| Time of `execute_binary`, and of one `continue_execution` | 30 s, at most 120 s |
-| Time of a step, and of a raw command | 10 s |
+| Time of `run_python` | 30 s, at most 120 s |
+| Time of `run_pytest` | 60 s, at most 120 s, for all tests together |
+| Time of `check_python_code` | 30 s |
+| Not built yet: time of a building job | 30 s |
+| Not built yet: time of `execute_binary`, and of one `continue_execution` | 30 s, at most 120 s |
+| Not built yet: time of a step, and of a raw command | 10 s |
 | A context without a call | 2 hours, as a user may read for long. It stands still and costs little |
-| A session in all | 8 hours |
+| Not built yet: a session in all | 8 hours |
 | Memory of a job or session, all its processes together | 512 MB, without swap |
 | Processor, for a job or session | 2 cores, by `cpu.max` |
 | Processes | 64. More cannot be started: `fork` fails, and the program goes on [V] |
-| Output that is kept | 1 MB for each job or session, output and errors together. The oldest goes first in a session. A job is ended. The answer has at most 1,000,000 characters as JSON, in which a control character takes 6. What is over that is cut, and `notes` says so |
-| One file, one build or program folder | 16 MB, 64 MB and 500 files |
-| What a client sends | 1 MB for a source, 16 MB for one included file, 24 MB for a whole request, with at most 10,000 values, as each takes much more memory than its text. More is `too_large` |
+| Output that is kept | 1 MB for each job or session, output and errors together. A job that writes more is ended. Not built yet: in a session, the oldest goes first. The answer has at most 1,000,000 characters as JSON, in which a control character takes 6. What is over that is cut, and `notes` says so |
+| One file, one program folder, and later one build folder | 16 MB, 64 MB and 500 files |
+| What a client sends | 24 MB for a whole request, with at most 10,000 values, as each takes much more memory than its text. More is `too_large`. Not built yet: 1 MB for a source, and 16 MB for one included file |
 | Headers of a request | 16 KB, within 5 s |
 | The whole request | Within 60 s. At most 4 calls are read at once, and others wait. Requests to make, stop or end have at most 1,000 bytes, and do not wait for these |
 | Requests of all calls that run, together | 64 MB, as they hold their sources until they end, also if the client is gone. A call that has no room is `busy`, and was not carried out. A call that only repeats another needs no room |
 | Connections at once | 200. Others wait |
 | An answer | 5 MB. A tool has to keep to 1,000,000 characters itself, so a larger one is a mistake of the service: `internal` |
 | Connections with a call at once, from its arrival until its answer is sent | 16. So no more than 80 MB of answers can be on their way to clients that do not take them. Others wait for 60 s, and then get `busy`. If such a call was carried out before, its answer is still there for the next repeat |
-| Contexts, sessions, jobs at once | 8, 4, 4 |
-| All together | Memory and processor of all jobs and sessions, by default three quarters of what the machine has. The service itself is in another group, with a higher `cpu.weight`, so that it can always answer |
+| Contexts and jobs at once | 8 and 4. Not built yet: 4 sessions |
+| All together | Memory and processor of all jobs and sessions, three quarters of what the machine has. The service itself is in another group, with a higher `cpu.weight`, so that it can always answer |
 
 **Which limit was reached** is said in two ways. If the program was ended for it, `ended` is `limit`, and `limit` names it. If the program went on, `ended` says how it really ended, and `notes` names the limit. That is so for processes, and for a file that is too large if the program ignores the signal: then the write fails, and nobody but the program sees it.
 
@@ -308,8 +330,8 @@ They are settings of the service. A call can only ask for less.
 the unit
 ├─ service             the service itself
 └─ work                limits for all together
-   ├─ job-…            limits of one job
-   └─ session-…        limits of one session
+   ├─ 0, 1, 2 …        limits of one job
+   └─ session-…        limits of one session: not built yet
       ├─ debugger
       └─ program       can be frozen
 ```
@@ -340,7 +362,7 @@ Groups below a unit of the user worked, with limits of memory and processes, and
 
 ```
  client's machine                      the service's machine
- yoke, agents ──── SSH, certificate ──► service ──► sandbox: gdb, the program
+ yoke, agents ──── SSH, certificate ──► service ──► sandbox: the program
                                           ✗ no way out from here
 ```
 
@@ -502,16 +524,17 @@ This is the form between `access` and `connect`. Each line is one JSON object, o
 
 ## 11. How it is built
 
-- **Rust, one program**, without a part in C. GDB is driven by its machine interface (`--interpreter=mi3` [T]).
-- **External programs** are looked for in `/usr/bin` only: `bwrap`; `as`, `ld`, `objdump`, `readelf`, `cc`, `gdb`, `strace`; `nasm`. The first is required. Links such as that of `cc` lead to `/etc/alternatives`.
+- **Rust, one program**, without a part in C. Not built yet: GDB is driven by its machine interface (`--interpreter=mi3` [T]).
+- **External programs** are looked for in `/usr/bin` only: `bwrap`, which is required, and `python3`. Later also `as`, `ld`, `objdump`, `readelf`, `cc`, `gdb`, `strace` and `nasm`. Links such as that of `cc` lead to `/etc/alternatives`.
 - **Started by the user**, or by `systemd`, on a machine of its own with an account of its own. Clients do not start it. It has to work without a desktop and without anybody logged in, so there the way is a unit of the system with `User=`, `Delegate=yes`, `DelegateSubgroup=`, `RuntimeDirectory=`, `CacheDirectory=` and `SupplementaryGroups=`. On the user's own machine, it is a unit of the user. Both are part of the repository.
-- **A debugger behind a border of its own** in the code, so that LLDB could come later. Only the names of some tools have GDB in them.
+- **Not built yet: a debugger behind a border of its own** in the code, so that LLDB could come later. Only the names of some tools have GDB in them.
 - **The sandbox behind another border,** so that a small virtual machine could take the place of `bwrap`.
-- **The tools are described once,** in the code, and `info` is made from that. A test compares it with [the document](tools.md).
-
+- **The tools are described once,** in the code, and `info` is made from that. No test compares it with [the document](python.md) yet.
 - **The log** is the standard error, which goes to the journal. Each call has one line: the name of the tool, `ok` or the code of the error, and the seconds. A name that the service does not know is written as `?`. If the service makes a mistake (a panic), only its place in the code is logged, as its text could have a part of a source in it.
 
 ## 12. The MCP adapter
+
+**Not built yet.**
 
 **HTTP is the base, and MCP a thin layer on it.** Editors, scripts, tests and programs in any language can use HTTP. MCP is how existing agents find tools without anybody writing a client for them. With both, one sandbox serves all.
 
@@ -522,7 +545,7 @@ This is the form between `access` and `connect`. Each line is one JSON object, o
 
 - **A command of the same program,** such as `debug-sandbox-service mcp`. The agent starts it, and it speaks MCP over standard input and output. It finds the service, also on another machine, and its secret like any other client: by the file of [section 9](#9-where-it-runs-and-who-may-use-it). It opens no port.
 - **It keeps what a model should not have to handle:** one context for each connection, made at the first call and deleted at the end; `request_id`; and stopping.
-- **The tools are the same 15,** with the same names, descriptions and schemas, as the common interface describes them in the form of MCP. Lists of tools cost tokens in every turn: one existing server measured about 17,300 tokens for its 98 tools, and 4,550 for a selection of 29.
+- **The tools are the same** as by HTTP, with the same names, descriptions and schemas, as the common interface describes them in the form of MCP. Lists of tools cost tokens in every turn: one existing server measured about 17,300 tokens for its 98 tools, and 4,550 for a selection of 29.
 - **Asking the user** is the task of the agent, which knows its user. The adapter marks the tools with `runs`, as the protocol allows.
 - **Files** come as text in the calls: `source_code`. The adapter does not read the project by itself.
 
@@ -536,43 +559,44 @@ Without a network, in CI, with the external programs installed there. **CI has t
 
 **Tests that take all they can get** of memory, processes, processors or room could bring a machine down if a limit does not hold. They run only with `FLOODS=1`, which CI sets. Elsewhere they say that they were skipped, and `tests/run.sh` says it too. Set it only on a machine with nothing else on it.
 
+**What is there is listed by requirement** in [a document of its own](checks.md). This is what the tests are to try:
+
 - **The sandbox**, with small hostile programs: home, `/etc`, environment, other contexts, other processes, network, the service's own port and secret, further namespaces
-- **Building:** `.incbin` and `#include` of files outside; names with `..` or `/`; two includes of the same name; `gcc -wrapper`; an output that is a link, a pipe, a device or a folder; many files that together are too large; two builds at once
+- **Building,** as far as the sandbox does it: `.incbin` and `#include` of files outside; names with `..` or `/`; `gcc -wrapper`; an output that is a link, a pipe, a device or a folder; many files that together are too large. Not built yet: two includes of the same name; two builds at once
 - **Starting:** `cc`; a program that is not there, not executable or of a wrong format; `exit(139)` and signal 11 are told apart; a thread of the service that ends; a forged report, and a starter that is killed
 - **Limits:** no end, all processors in use, ignored signals, memory, processes without end, output without end, large files; a limit for all together; a context that makes room for another
-- **Sessions:** each tool in each state; a crash; a loop with a condition; a change of memory; output that looks like GDB's answers; a program that ends GDB, writes to its channel, or blocks all signals; two threads, of which both stand still and can be read; children after `fork`; `detach`, `kill` and `run` as raw commands; a command that takes too long; `int 0x80`; arguments with spaces, quotes and `$`
+- **Sessions** (not built yet): each tool in each state; a crash; a loop with a condition; a change of memory; output that looks like GDB's answers; a program that ends GDB, writes to its channel, or blocks all signals; two threads, of which both stand still and can be read; children after `fork`; `detach`, `kill` and `run` as raw commands; a command that takes too long; `int 0x80`; arguments with spaces, quotes and `$`
 - **Python:** each kind of mistake and of result; files that would leave a trace if checking ran them, or that have the names of modules which the check needs; paths that lead out of the program or are not possible, after which the old files are still there; imports from `src` and from elsewhere; a test that never ends, or that ends Python; results that a test falsifies
-- **Looking without running:** calls of functions, by name and by pointer; `$_shell`; changes of memory and registers; quotes, brackets and line ends; the check of the service refuses all of them. The settings of GDB are tested by themselves, and refuse all but `$_shell`. The program is at the same place, with the same registers and memory, before and after
-- **Addresses:** one from `disassemble_with_objdump` works as a breakpoint, with and without the C library
+- **Looking without running** (not built yet): calls of functions, by name and by pointer; `$_shell`; changes of memory and registers; quotes, brackets and line ends; the check of the service refuses all of them. The settings of GDB are tested by themselves, and refuse all but `$_shell`. The program is at the same place, with the same registers and memory, before and after
+- **Addresses** (not built yet): one from `disassemble_with_objdump` works as a breakpoint, with and without the C library
 - **The common interface:** `tests/interface.rs` has the rules that every tool server has. It needs only an address and a secret: with `TOOL_SERVER=FILE`, it tries a server that runs, by its file for clients. Further: each tool twice with the same `request_id`; a connection that breaks before, during and after a call; the service started anew between a call and its repeat; `stop` before, during and after its call; a second call at the same time; an unknown context
 - **Ending:** the client dies, the service is killed, `SIGTERM`, times run out. No process and no file is left
 - **Access:** no secret, a wrong one, `Origin`, `Host`; no address but `127.0.0.1` can be set; many wrong secrets, after which the right one still works
 - **SSH,** with a server of the test's own: a password, a key without a certificate, one that has run out, one that is revoked, one for another account, another authority, a machine without a certificate; a shell, a terminal, another port, a port in the other direction. All are refused. The service starts anew while the connection stays up, and the client gets the new secret
   `tests/logins.rs` has the logins, with the configuration of this document, `tests/access.rs` and `tests/connect.rs` the two ends. `systemd/test.sh` goes the whole way, with two networks on one computer, and pulls the cable between them
-- **Two machines,** by hand: the real task over the network, and a connection that breaks in the middle of a step
-- **The adapter:** each tool against the service; the agent goes away; the service does not run
-- **A real task,** first as a test of the library, then by HTTP alone: find an index that is one too large in a sorting routine, by breakpoint, steps, registers and memory
+- **Two machines,** by hand: Python programs over the network, and a connection that breaks in the middle ([tried](ssh.md#5-connect)). Not built yet: the real task below
+- **The adapter** (not built yet): each tool against the service; the agent goes away; the service does not run
+- **A real task** (not built yet), first as a test of the library, then by HTTP alone: find an index that is one too large in a sorting routine, by breakpoint, steps, registers and memory
 
 ## 14. Order of work
 
-Each step is one pull request or a few.
+Each step is one pull request or a few. **The Python tools came before assembler and C.** They need nothing of steps 4, 6 and 7, so these come after the first release.
 
-| | What | Done when |
-|---|---|---|
-| 1 | Sandbox and starter: runs a program, says how it ended, gives back one output | The hostile programs of section 13 find nothing, and CI runs them |
-| 2 | Control groups and limits; the unit of the system | Each limit holds and is named, also with nobody logged in |
-| 3 | The list of refused system calls | The external programs work, and the refused calls are refused |
-| 4 | GDB: input and output, start, step, continue, stop, freeze | The real task passes as a test of the library; so do threads, blocked signals, `fork`, and a false stop |
-| 5 | HTTP: access, `info`, contexts, repeating, stopping | The tests of the common interface pass |
-| 6 | The 8 tools for building, looking at files and running | yoke builds and runs a small program, on the same machine |
-| 7 | The 7 tools for debugging | yoke does the real task |
-| 8 | `connect`, `access`, and the guide for the machine | The tests of SSH pass, and the real task works over the network |
-| 9 | Documentation, first release | Somebody else can set it up with the guide alone |
-| Later | The MCP adapter | An agent that speaks MCP does the real task with it |
+| | What | Done when | State |
+|---|---|---|---|
+| 1 | Sandbox and starter: runs a program, says how it ended, gives back one output | The hostile programs of section 13 find nothing, and CI runs them | Built |
+| 2 | Control groups and limits; the unit of the system | Each limit holds and is named, also with nobody logged in | Built |
+| 3 | The list of refused system calls | The external programs work, and the refused calls are refused | Built |
+| 4 | GDB: input and output, start, step, continue, stop, freeze | The real task passes as a test of the library; so do threads, blocked signals, `fork`, and a false stop | Not built yet |
+| 5 | HTTP: access, `info`, contexts, repeating, stopping | The tests of the common interface pass | Built |
+| Python | [The 6 tools for Python](python.md) | A program of several files is checked, run, tested and repaired | Built, but for a debugger |
+| 6 | The 8 tools for building, looking at files and running | yoke builds and runs a small program, on the same machine | Not built yet |
+| 7 | The 7 tools for debugging | yoke does the real task | Not built yet |
+| 8 | `connect`, `access`, and the guide for the machine | The tests of SSH pass, and the real task works over the network | Built. Python programs in place of the real task |
+| 9 | Documentation, first release | Somebody else can set it up with the guide alone | Being done |
+| Later | The MCP adapter | An agent that speaks MCP does the real task with it | Not built yet |
 
 The parts with the most risk come first. If one of them fails, little is lost.
-
-**yoke's side** needs only the interface, and can be built beside steps 1 to 5 with a stand-in for the service.
 
 ## 15. What exists already
 

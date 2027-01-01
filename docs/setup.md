@@ -1,6 +1,16 @@
-# Setting up the machine
+# Setting up
 
-How a clean computer becomes a machine for debug-sandbox-service. [The specification](spec.md#isolating-the-machine) says why it should be one of its own. This prepares all that the service needs. Installing it comes [after that](#later).
+## One computer or two
+
+| | One: the service runs beside its client | Two: the service has a machine of its own |
+|---|---|---|
+| For | A start, or tests | Use |
+| Between a program and your files | Only the sandbox | The sandbox, and then the network between two computers |
+| Steps | 1. [Build the program](units.md#building-the-program)<br>2. [Install it on your own computer](units.md#on-your-own-computer) | 1. Set up the machine: the rest of this page<br>2. [Build the program](units.md#building-the-program), on the client<br>3. [Install it on the machine](units.md#on-a-machine-of-its-own)<br>4. [Connect the client](ssh.md) |
+
+**The client** is the computer on which you work, and **the machine** is the one that runs the programs. Everywhere, `me@192.168.1.20` stands for your account on the machine and its address. Put your own in its place.
+
+The rest of this page is only for two computers: how a clean computer becomes the machine. [The specification](spec.md#isolating-the-machine) says why it should be one of its own.
 
 ## Before you begin
 
@@ -12,12 +22,12 @@ How a clean computer becomes a machine for debug-sandbox-service. [The specifica
 Ubuntu Server 26.04, with the defaults, and:
 
 - an account for you, which may use `sudo`. Not `debug-sandbox` or `sandbox-client`: the script makes these
-- "Install OpenSSH server" turned on. If you can, import or copy your public key, so that you can turn passwords off later
+- "Install OpenSSH server" turned on
 - no further packages or snaps
 
-If the router allows it, give the computer a fixed address, and connect to that. After the next step, its name with `.local` is not found any more, as the firewall does not let in such questions.
+If the router allows it, give the computer a fixed address, and connect to that. After step 3, its name with `.local` is not found any more, as the firewall does not let in such questions.
 
-**Ubuntu Desktop works too,** if it is there already. Such a machine needs no desktop while it runs the service, and each program less is one less to attack. This starts it without one, from the next start on. `graphical.target` brings it back:
+**Ubuntu Desktop works too,** if it is there already. It has no SSH server at first: `sudo apt update && sudo apt install -y openssh-server`. Such a machine needs no desktop while it runs the service, and each program less is one less to attack. This starts it without one, from the next start on. `graphical.target` brings it back:
 
 ```
 sudo systemctl set-default multi-user.target
@@ -29,9 +39,21 @@ sudo systemctl set-default multi-user.target
 sudo systemctl mask sleep.target suspend.target hibernate.target hybrid-sleep.target
 ```
 
-## 2. Run the script
+## 2. Log in with a key
 
-On the new computer. `--clients` names who may reach it by SSH: your network, or better the single computers, each with an address that does not change. It can be given several times.
+On the client. The first line is only for who has no key yet:
+
+```
+ssh-keygen -t ed25519
+ssh-copy-id me@192.168.1.20
+ssh me@192.168.1.20 hostname
+```
+
+**At the first connection, `ssh` shows the fingerprint of the machine.** Compare it with what the machine itself says, at its own screen: `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub`. All later steps trust this connection.
+
+## 3. Run the script
+
+On the machine, in your home. `--clients` names who may reach it by SSH: your network, or better the single computers, each with an address that does not change. It can be given several times.
 
 ```
 sudo apt update && sudo apt install -y git
@@ -50,7 +72,7 @@ The last line is `This machine is ready.` If it says that Linux is old, a `note`
 
 The script can be run again at any time, for example with other `--clients`. Then only the last ones count.
 
-**After a new version of this repository,** run it once more, with the same `--clients`, as the service can need further packages. Until then, the service names them in `problems`, and all else works:
+**After a new version of this repository,** run it once more, with the same `--clients`, as the service can need further packages. Without them, the tools that need them say so, and all else works:
 
 ```
 cd debug-sandbox-service && git pull
@@ -64,11 +86,12 @@ sudo setup/setup.sh --clients 192.168.1.0/24
 | | Why |
 |---|---|
 | Installs updates, and `unattended-upgrades` for later ones | A mistake in Linux is the likeliest way out of the sandbox. Updates of Linux itself need a restart. `check.sh` says so, and also if a newer Linux is offered and not installed |
-| Installs `bwrap`, Python with pytest and pyflakes, GDB, `strace`, the assemblers, the compiler and the linker | The service uses them |
+| Installs `bwrap`, and Python with pytest and pyflakes | The service uses them |
+| Installs GDB, `strace`, the assemblers, the compiler and the linker | For [tools that are not built yet](tools.md). `check.sh` wants them already |
 | Makes the account `debug-sandbox`, without password, login, `sudo` and home | The service runs in it. This is what a program finds if it gets out |
-| Makes the account `sandbox-client`, without password | For connections from your computer, later. It has a shell, as the SSH server needs one to run a single fixed command |
+| Makes the account `sandbox-client`, without password | For [connections from the client](ssh.md). It has a shell, as the SSH server needs one to run a single fixed command |
 | Turns off `apport`, and sets `kernel.core_pattern` to a file | Otherwise each crash in the sandbox starts a program outside of it |
-| Sets `kernel.yama.ptrace_scope` to 1 | A program cannot change the debugger that watches it |
+| Sets `kernel.yama.ptrace_scope` to 1 | A program cannot change the debugger that watches it. There is none yet, and the service reports it all the same |
 | Lets in only SSH, only from `--clients`. Also `ping`, which IPv6 needs in part | Fewer who can try |
 | Lets nothing out that comes from `debug-sandbox`, also not to this machine's own name server | A program that got out can neither send anything nor reach your network |
 | Lets `sandbox-client` reach only port 7391 of this machine | That is the service |
@@ -77,9 +100,9 @@ The rules are in `/etc/debug-sandbox/firewall.nft`. `debug-sandbox-firewall.serv
 
 **What the firewall does not hold:** administrators and the system itself can still reach the internet, as updates need that. So a program that becomes `root` is not held. And it sees only network packets: a program that got out could still ask the system's name service by its socket. [The unit of the service](units.md) closes that: it has no network and no sockets of the system.
 
-## 3. Turn off passwords for SSH
+## 4. Turn off passwords for SSH
 
-Advised, and not done by the script, as it could shut you out. Only if you can log in with a key already:
+Advised, and not done by the script, as it could shut you out. Only if you can log in [with a key](#2-log-in-with-a-key) already. On the machine:
 
 ```
 echo 'PasswordAuthentication no' | sudo tee /etc/ssh/sshd_config.d/10-no-passwords.conf
@@ -88,9 +111,9 @@ sudo sshd -t && sudo systemctl restart ssh
 
 Keep the present connection open, and try a second one before you close it.
 
-## Later
+## What comes next
 
-[Installing the service and its units](units.md#on-a-machine-of-its-own) comes next, and then [connecting another computer](ssh.md).
+[Build the program](units.md#building-the-program) on the client, [install it on the machine](units.md#on-a-machine-of-its-own), and then [connect the client](ssh.md).
 
 ## How it is tested
 

@@ -1,17 +1,37 @@
 # debug-sandbox-service
 
-A service to build, run and debug native programs in a sandbox: over HTTP for any client, with the [common interface for tool servers](https://github.com/davidbarkhuizen/yoke/blob/main/docs/spec-tool-servers.md), and later as an MCP server for agents.
+Runs programs that nobody has checked, such as those that a language model has just written, in a sandbox on Linux. A client sends files and calls by HTTP, and gets back what the program did.
 
-**Status: being built, and not released yet.** It checks, runs and tests Python programs for its clients, which can also be [on another computer](docs/units.md#from-another-computer). The rest of what it will do is in [the specification](docs/spec.md) and the descriptions of its tools, [for assembler and C](docs/tools.md) and [for Python](docs/python.md).
+**Not released yet:** for now, it is built from its source.
 
-- **Live debugging:** start a program under GDB, stop it, look at registers and memory, and go on from there, over as many calls as needed
-- **For programs that nobody has checked,** such as those that a language model has just written: no network, no files of the user, and limits on time, memory and processes
-- **Meant for a machine of its own** in a private network
-- **At first** for Linux on x86-64, with assembler (GNU, NASM) and C
+**What it does today:** a client can put the files of a Python program there, check them for mistakes, run them, and run their tests. These are [the 6 Python tools](docs/python.md). The client can be on the same computer, or [on another one, by SSH](docs/ssh.md).
 
-Its first client will be [yoke](https://github.com/davidbarkhuizen/yoke), an LLM-integrated work environment for the terminal.
+**What it does not do yet:** build or run programs in assembler and C, debug with GDB or a debugger for Python, and speak MCP. [The specification](docs/spec.md) and [the tools for assembler and C](docs/tools.md) describe what is planned.
 
-[Setting up the machine](docs/setup.md), [installing the service](docs/units.md) and [connecting another computer](docs/ssh.md) can be done already.
+## How programs are kept in
+
+- **They see little:** the files that the client sent, and the programs and libraries of the system. No other files of the user, no other processes, and no network
+- **They get little:** 30 seconds for a program and 60 for tests, unless the call says otherwise, and never more than 2 minutes; 512 MB of memory, 2 processor cores, and 64 processes and threads
+- **They leave nothing.** What a program writes is gone when it ends, and the files of the client are deleted at the end of the dialog
+- **Only programs with the secret of the service can use it,** and no web page can. It listens only on `127.0.0.1`
+
+**A sandbox shares Linux with its computer,** so a mistake in Linux could let a program out. That is why the service is meant for [a machine of its own](docs/spec.md#isolating-the-machine), with nothing of value on it. It also runs on your own computer, which protects less.
+
+## What it needs
+
+- Ubuntu 26.04 on x86-64. Nothing else was tried
+- From Ubuntu: `bwrap` and Python, with pytest and pyflakes
+- To build it: [Rust](https://rustup.rs) 1.96 or later
+- A client. The first one is [yoke](https://github.com/davidbarkhuizen/yoke), a work environment for the terminal with language models, in a version after 0.9.0. Any program can be one that has the [common interface for tool servers](https://github.com/davidbarkhuizen/yoke/blob/main/docs/spec-tool-servers.md)
+
+## Where to go on
+
+| To | Read |
+|---|---|
+| Set it up | [Setting up](docs/setup.md), for one computer or for two. It leads on to the rest |
+| Know what the tools take and give | [The Python tools](docs/python.md) |
+| Know how it works, and why | [The specification](docs/spec.md) |
+| See what was tested, and what nobody has tried | [Requirements and checks](docs/checks.md) |
 
 ## Licence
 
