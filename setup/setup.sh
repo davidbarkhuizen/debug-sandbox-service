@@ -64,7 +64,7 @@ done
     stop "say with --clients who may reach this machine"
 }
 command -v python3 >/dev/null || stop "python3 is missing: sudo apt install python3"
-if command -v ufw >/dev/null && ufw status | grep -q '^Status: active'; then
+if command -v ufw >/dev/null && [[ $(ufw status) == *'Status: active'* ]]; then
     stop "the firewall ufw is on. Two sets of rules are hard to follow: sudo ufw disable"
 fi
 if systemctl is-enabled --quiet nftables.service 2>/dev/null; then

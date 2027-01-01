@@ -18,6 +18,11 @@ for wrong in "" "--clients nonsense --yes" "--clients 10.99.0.1/24 --yes" "--wha
     if ./setup.sh $wrong; then exit 1; fi
 done
 if ./setup.sh --clients 10.99.0.2 </dev/null; then exit 1; fi
+if command -v ufw; then
+    ufw --force enable
+    if ./setup.sh --clients 10.99.0.2 --yes; then exit 1; fi
+    ufw --force disable
+fi
 if getent passwd debug-sandbox; then exit 1; fi
 if ./check.sh; then exit 1; fi
 

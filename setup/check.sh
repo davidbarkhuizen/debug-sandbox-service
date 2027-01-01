@@ -60,7 +60,7 @@ for name in "$SERVICE" "$CLIENT"; do
     check "$name has no password" eval '[[ $(passwd --status '"$name"') == *" L "* ]]'
     check "$name is in no other group" test "$(id -Gn "$name")" = "$name"
     # sudo also succeeds here if it only says that there is nothing.
-    check "$name may not use sudo" eval 'sudo -n -l -U '"$name"' 2>&1 | grep -q "not allowed"'
+    check "$name may not use sudo" eval '[[ $(sudo -n -l -U '"$name"' 2>&1) == *"not allowed"* ]]'
 done
 
 if getent passwd "$SERVICE" >/dev/null; then
@@ -76,7 +76,7 @@ if nft list table inet debug_sandbox >/dev/null 2>&1; then
     ok "the firewall is on"
     check "it is on after a restart too" systemctl is-enabled debug-sandbox-firewall.service
     check "nothing comes in that is not named" eval \
-        'nft list chain inet debug_sandbox in | grep -q "policy drop"'
+        '[[ $(nft list chain inet debug_sandbox in) == *"policy drop"* ]]'
     count() { nft -j list counter inet debug_sandbox "$1" | python3 -I -c \
         'import json,sys; print(next(o["counter"]["packets"] for o in json.load(sys.stdin)["nftables"] if "counter" in o))'; }
     # 192.0.2.1 is for examples and belongs to nobody. 127.0.0.53 is this machine's name server.
@@ -92,7 +92,7 @@ if nft list table inet debug_sandbox >/dev/null 2>&1; then
 else
     bad "the firewall is on"
 fi
-if sshd -T 2>/dev/null | grep -qx 'passwordauthentication yes'; then
+if [[ $(sshd -T 2>/dev/null) == *'passwordauthentication yes'* ]]; then
     note "SSH takes passwords. With a key on this machine, turn that off: see docs/setup.md"
 fi
 if [[ -e /run/reboot-required ]]; then note "updates wait for a restart"; fi
