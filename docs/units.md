@@ -61,6 +61,7 @@ Clients such as yoke find it by `$XDG_RUNTIME_DIR/tool-servers/debug-sandbox-ser
 - runs the tests of the limits and of the sandbox **in the unit of the system,** with all its settings
 - **checks, runs and tests a Python program** as the account of the clients: it fails, is repaired, and runs again
 - **tries the common interface** (`tests/interface.rs`) against both units as they run, and as the account of the clients. Another account cannot read the secret
+- runs `access` as the account of the clients, while the service is stopped, started and killed: each time it prints the new secret, and never an old one after it
 - stops the service, and kills it, while jobs run: no process, no group and no folder is left
 - takes the firewall away: the service stops, and does not start
 - **tries the ways out,** each also from outside the unit with the same account. What does not work there shows nothing. It tries each socket that the machine has, the name server, the internet, and writing to folders. Then the same without the rules of the firewall
