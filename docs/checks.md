@@ -51,7 +51,7 @@ What shows that the service does what it has to do: first [for each requirement]
 | When | What | What came of it |
 |---|---|---|
 | 1 January 2027 | A restart of a machine of its own, with nobody logged in | [The service came back by itself](units.md#on-a-machine-of-its-own) |
-| 1 January 2027 | Steps 1 to 6 of [the guide for the client](ssh.md), with two computers | All worked. Since then, the guide has another order in step 5, and one option more in step 6 |
+| 1 January 2027 | Steps 1 to 6 of [the guide for the client](ssh.md), with two computers | All worked. Since then, the guide has another order in step 5, one option more in step 6, and the package of a release in place of a program built on the client |
 | 1 January 2027 | A restart of the client's computer (Ubuntu 26.04 Desktop), with a key that has no passphrase | The unit that connects came back by itself: it started at login, and could use the service 2 seconds later |
 | 1 January 2027 | yoke with a real model, and the service on a machine of its own, over the SSH connection: writing, checking, testing, repairing and running made-up Python programs | All ended right, also with 60 files in folders in one call, with a refusal, and with a connection that broke in the middle |
 

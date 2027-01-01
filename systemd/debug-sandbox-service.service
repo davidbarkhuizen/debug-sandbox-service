@@ -2,7 +2,7 @@
 # It goes to /etc/systemd/system, with its socket. It needs the accounts and the firewall that
 # setup/setup.sh makes.
 [Unit]
-Description=Builds, runs and debugs programs in a sandbox
+Description=Checks, runs and tests Python programs in a sandbox
 Documentation=https://github.com/davidbarkhuizen/debug-sandbox-service
 # Without the firewall, it does not run. If that is stopped, this is too.
 Requires=debug-sandbox-firewall.service debug-sandbox-service.socket

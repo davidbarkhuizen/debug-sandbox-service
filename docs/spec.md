@@ -2,7 +2,7 @@
 
 A service to build, run and debug programs in a sandbox, over HTTP and later as an MCP server. Below, it is called **the service**.
 
-Proposed on 30 December 2026, approved in general by the owner, and revised after an independent review on the same day. Revised again on 31 December 2026 after a second review: it now has the common interface for tool servers, in place of one of its own ([section 16](#16-decisions-and-open-questions)). Corrected on 1 January 2027, when the work was planned. The needs behind it came from [yoke](https://github.com/davidbarkhuizen/yoke), an LLM-integrated work environment for the terminal, which will be its first client. It can be read without knowing yoke. The 15 tools for assembler and C are described in [a document of their own](tools.md), and [those for Python](python.md) too.
+Proposed on 30 December 2026, approved in general by the owner, and revised after an independent review on the same day. Revised again on 31 December 2026 after a second review: it now has the common interface for tool servers, in place of one of its own ([section 16](#16-decisions-and-open-questions)). Corrected on 1 January 2027, when the work was planned. The needs behind it came from [yoke](https://github.com/davidbarkhuizen/yoke), an LLM-integrated work environment for the terminal, which is its first client. It can be read without knowing yoke. The 15 tools for assembler and C are described in [a document of their own](tools.md), and [those for Python](python.md) too.
 
 **What is built, and what is not.** This document describes the whole. What is missing is marked **not built yet**, and all else is there.
 
@@ -36,7 +36,7 @@ A program with a language model in it, or a person's own tool, wants to build a 
 
 ## 2. Scope
 
-**Version 1.** The first release, 0.1.0, will have less: what [is built](#debug-sandbox-service-specification).
+**Version 1.** The first release, 0.1.0, has less: what [is built](#debug-sandbox-service-specification).
 
 - Linux on x86-64; programs for x86-64
 - Checking, running and testing Python programs
@@ -593,7 +593,7 @@ Each step is one pull request or a few. **The Python tools came before assembler
 | 6 | The 8 tools for building, looking at files and running | yoke builds and runs a small program, on the same machine | Not built yet |
 | 7 | The 7 tools for debugging | yoke does the real task | Not built yet |
 | 8 | `connect`, `access`, and the guide for the machine | The tests of SSH pass, and the real task works over the network | Built. Python programs in place of the real task |
-| 9 | Documentation, first release | Somebody else can set it up with the guide alone | Being done |
+| 9 | Documentation, first release | Somebody else can set it up with the guide alone | Released as 0.1.0, as a package with all that [the guide](setup.md) needs. Nobody else has set it up with the guide alone yet ([row 8](checks.md#open-checks)) |
 | Later | The MCP adapter | An agent that speaks MCP does the real task with it | Not built yet |
 
 The parts with the most risk come first. If one of them fails, little is lost.

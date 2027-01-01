@@ -5,7 +5,7 @@ edition = "2024"
 rust-version = "1.96"
 license = "MIT"
 repository = "https://github.com/davidbarkhuizen/debug-sandbox-service"
-description = "Builds, runs and debugs native programs in a sandbox, over HTTP"
+description = "Checks, runs and tests Python programs in a sandbox, over HTTP"
 publish = false
 
 [dependencies]

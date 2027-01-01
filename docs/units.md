@@ -8,33 +8,16 @@ Two ways to run the service, and one to reach it from another computer. [Setting
 | **Unit of a user** | The client's own computer, for a start or for tests | `systemd/user/debug-sandbox-service.service` |
 | **Unit that connects,** also of a user | The client's own computer, if the service is on another one | `systemd/user/debug-sandbox-connect@.service` |
 
+All commands for installing are for the folder of [the package](setup.md#getting-the-package), `~/debug-sandbox-service-0.1.0-x86_64-linux`.
+
 What was not tried yet is in [docs/checks.md](checks.md#open-checks).
-
-## Building the program
-
-On the client, also if the service will run on a machine of its own. So that one needs no Rust. The client needs Ubuntu 26.04 on x86-64 too, and [Rust](https://rustup.rs) 1.96 or later. Then:
-
-```
-sudo apt update && sudo apt install -y git gcc libc6-dev
-git clone https://github.com/davidbarkhuizen/debug-sandbox-service
-cd debug-sandbox-service
-cargo build --release --locked
-```
-
-The program is then `target/release/debug-sandbox-service`. It is the same one for the service and for the client. **All commands below for the client** are for this folder, the one of the repository.
 
 ## On a machine of its own
 
-After [`setup/setup.sh`](setup.md), which has left the folder of this repository there, in your home. First on the client:
+On the machine, after [`setup/setup.sh`](setup.md#3-run-the-script), in the same folder:
 
 ```
-scp target/release/debug-sandbox-service me@192.168.1.20:debug-sandbox-service/
-```
-
-That puts the program into that folder, which has to be at the same version: `git log -1 --oneline` says it on both. Then on the machine:
-
-```
-cd ~/debug-sandbox-service
+cd ~/debug-sandbox-service-0.1.0-x86_64-linux
 sudo install -m 755 debug-sandbox-service /usr/local/bin/
 sudo install -m 644 systemd/debug-sandbox-service.service systemd/debug-sandbox-service.socket /etc/systemd/system/
 sudo systemctl daemon-reload
@@ -44,7 +27,7 @@ sudo systemctl enable --now debug-sandbox-service.socket debug-sandbox-service.s
 - **See what it does:** `systemctl status debug-sandbox-service`, and `journalctl -u debug-sandbox-service`. Once it has begun, it says `debug-sandbox-service … at http://127.0.0.1:7391`
 - **Stop it:** `sudo systemctl stop debug-sandbox-service.socket debug-sandbox-service.service`. If only the service is stopped, the next connection starts it again
 - **The address and the secret for clients** are in `/run/debug-sandbox-service/service.json`. Only the group `sandbox-client` can read it. The secret is new at each start
-- **After a new version,** run `git pull` in both folders, [`setup/setup.sh` again](setup.md#3-run-the-script) on the machine, and build. Copy and install the new files in the same way, and then `sudo systemctl daemon-reload && sudo systemctl restart debug-sandbox-service`. Clients get the new secret by themselves. Put the same version [on each client](#from-another-computer)
+- **After a new version,** do [what the guide says](setup.md#after-a-new-version), here and on each client
 - **Without the firewall, it does not run.** If `debug-sandbox-firewall.service` is stopped, the service stops too
 - **After a restart,** it starts by itself, with nobody logged in. This was tried on a machine of its own on 1 January 2027: first the firewall came, then the service, then the network, and `setup/check.sh` said that the machine is ready
 
@@ -68,11 +51,11 @@ The firewall holds too if the unit is changed by mistake, and the other way roun
 
 ## On your own computer
 
-After [building the program](#building-the-program), in the same folder. The first line is for what the service uses:
+In the folder of [the package](setup.md#getting-the-package). The first line is for what the service uses:
 
 ```
 sudo apt install -y bubblewrap python3 python3-pytest python3-pyflakes
-install -D -m 755 target/release/debug-sandbox-service ~/.local/bin/debug-sandbox-service
+install -D -m 755 debug-sandbox-service ~/.local/bin/debug-sandbox-service
 install -D -m 644 systemd/user/debug-sandbox-service.service ~/.config/systemd/user/debug-sandbox-service.service
 systemctl --user daemon-reload
 systemctl --user enable --now debug-sandbox-service.service
@@ -83,7 +66,7 @@ Then `journalctl --user -u debug-sandbox-service -o cat` ends with `debug-sandbo
 - **Clients such as yoke find it** by `$XDG_RUNTIME_DIR/tool-servers/debug-sandbox-service.json`. yoke offers its tools only [if its settings say so](#turning-it-on-in-yoke)
 - **If another program has port 7391,** the service does not start, and says so. `serve --port NUMBER` in a changed unit gives it another one
 - **A client can show a problem about `kernel.core_pattern`.** Ubuntu Desktop has a program, `apport`, that looks at each crash, outside the sandbox. The service keeps crashes in the sandbox from it [in another way](spec.md#8-the-sandbox), so this can stay as it is
-- **After a new version,** run `git pull`, build and install the files in the same way, and then `systemctl --user daemon-reload && systemctl --user restart debug-sandbox-service`
+- **After a new version,** do [what the guide says](setup.md#after-a-new-version)
 
 **This protects less.** The service runs with all your rights, and there is no firewall for it. Only the sandbox stands between a program and your files. It runs while you are logged in. `loginctl enable-linger` lets it run without that, which [was not tried after a restart](checks.md#open-checks).
 
@@ -96,14 +79,14 @@ The same for one computer and for two. In `~/.config/yoke/llm.toml`, for dialogs
 python = "offer"
 ```
 
-yoke needs no address. It has to be a version after 0.9.0: earlier ones send files without their folders, and the service refuses these.
+yoke needs no address. It has to be 0.10.0 or newer: earlier ones send files without their folders, and the service refuses these.
 
 ## From another computer
 
 The unit runs `debug-sandbox-service connect NAME`. Clients such as yoke then find the service as if it ran here. **[Connecting the client](ssh.md) has all steps,** with the keys, the certificates, the SSH server of the machine and [this unit](ssh.md#5-connect). What follows is for later.
 
 - **For a try,** `~/.local/bin/debug-sandbox-service connect sandbox-host` does the same in a terminal, until `Ctrl+C`. The unit must not run then
-- **After a new version,** run `git pull`, build and install the two files as [in the guide](ssh.md#5-connect), and then `systemctl --user daemon-reload && systemctl --user restart debug-sandbox-connect@sandbox-host`
+- **After a new version,** do [what the guide says](setup.md#after-a-new-version), here and on the machine
 - **After a restart of the client's computer** (Ubuntu 26.04 Desktop), the unit came back by itself: it started at login, and could use the service 2 seconds later. This was tried on 1 January 2027, with a key that has no passphrase. One with a passphrase is [still to be tried](checks.md#open-checks)
 
 **What it says,** in `journalctl --user -u 'debug-sandbox-connect@*'`. It says each thing once, and again when it has changed. After the seventh failure it tries each minute, without a word:
