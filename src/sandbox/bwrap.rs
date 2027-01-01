@@ -1,9 +1,13 @@
 //! The arguments of `bwrap`.
 
-use std::ffi::{OsStr, OsString};
+use std::ffi::OsStr;
+use std::os::fd::RawFd;
 use std::os::unix::ffi::OsStrExt;
 
 use super::{Error, Order};
+
+/// The path of the starter inside.
+pub const STARTER: &str = "/starter";
 
 /// The size of each folder in memory that the program can write to.
 const WRITABLE: &str = "64000000";
@@ -11,7 +15,8 @@ const WRITABLE: &str = "64000000";
 /// What makes the sandbox, with a zero byte after each argument, for `--args`.
 /// On the command line, a program could read it in `/proc/1/cmdline`, with the
 /// paths of this machine.
-pub fn arguments(order: &Order) -> Result<Vec<u8>, Error> {
+/// `starter` is the number of an open file with that program.
+pub fn arguments(order: &Order, starter: RawFd) -> Result<Vec<u8>, Error> {
     if !order.work.is_absolute() {
         return Err(Error::Invalid);
     }
@@ -40,19 +45,13 @@ pub fn arguments(order: &Order) -> Result<Vec<u8>, Error> {
     list.add(["--dev", "/dev", "--remount-ro", "/dev"])?;
     list.add(["--size", WRITABLE, "--tmpfs", "/dev/shm"])?;
 
+    // A copy, as `mountinfo` would show the path of a file that is bound. It can
+    // be run and not read: it has paths of the machine where it was built. The
+    // kernel also keeps such a process closed to others from its beginning.
+    list.add(["--perms", "0111", "--file", &starter.to_string(), STARTER])?;
+
     list.add(["--remount-ro", "/", "--chdir", "/tmp"])?;
     Ok(list.0)
-}
-
-/// The program and its arguments. They do not go by `--args`, which takes
-/// only options.
-pub fn command(order: &Order) -> Result<Vec<OsString>, Error> {
-    let mut command = vec![OsString::from("--"), order.program.clone()];
-    command.extend(order.arguments.iter().cloned());
-    for text in &command {
-        check(text)?;
-    }
-    Ok(command)
 }
 
 #[derive(Default)]
@@ -65,7 +64,11 @@ impl List {
     ) -> Result<(), Error> {
         for argument in arguments {
             let argument = argument.as_ref();
-            check(argument)?;
+            // A zero byte would begin a new argument, and so could open the
+            // sandbox.
+            if argument.as_bytes().contains(&0) {
+                return Err(Error::Invalid);
+            }
             self.0.extend_from_slice(argument.as_bytes());
             self.0.push(0);
         }
@@ -73,50 +76,35 @@ impl List {
     }
 }
 
-/// A zero byte would begin a new argument, and so could open the sandbox.
-fn check(text: &OsStr) -> Result<(), Error> {
-    if text.as_bytes().contains(&0) {
-        return Err(Error::Invalid);
-    }
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
+    use std::ffi::OsString;
     use std::os::unix::ffi::OsStringExt;
     use std::path::PathBuf;
 
     use super::*;
 
-    fn order(work: &[u8]) -> Order {
-        Order {
+    fn with_folder(work: &[u8]) -> Result<Vec<u8>, Error> {
+        let order = Order {
             work: PathBuf::from(OsString::from_vec(work.to_vec())),
             program: "/work/seven".into(),
-            arguments: vec!["--bind".into(), "/".into()],
-        }
+            arguments: Vec::new(),
+            environment: Vec::new(),
+        };
+        arguments(&order, 5)
     }
 
     #[test]
     fn a_zero_byte_cannot_add_an_argument() {
-        assert!(arguments(&order(b"/var/tmp/a")).is_ok());
-        let hostile = order(b"/var/tmp/a\0/work\0--bind\0/\0/host");
-        assert!(matches!(arguments(&hostile), Err(Error::Invalid)));
-
-        let mut hostile = order(b"/var/tmp/a");
-        hostile.arguments.push(OsString::from_vec(b"a\0b".to_vec()));
-        assert!(matches!(command(&hostile), Err(Error::Invalid)));
+        assert!(with_folder(b"/var/tmp/a").is_ok());
+        let hostile = b"/var/tmp/a\0/work\0--bind\0/\0/host";
+        assert!(matches!(with_folder(hostile), Err(Error::Invalid)));
     }
 
     #[test]
     fn the_folder_is_an_absolute_path() {
         for path in [&b""[..], b"work", b"--bind"] {
-            assert!(matches!(arguments(&order(path)), Err(Error::Invalid)));
+            assert!(matches!(with_folder(path), Err(Error::Invalid)));
         }
-    }
-
-    #[test]
-    fn what_the_program_gets_is_no_option_of_bwrap() {
-        let command = command(&order(b"/var/tmp/a")).expect("a command");
-        assert_eq!(command, ["--", "/work/seven", "--bind", "/"]);
     }
 }

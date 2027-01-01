@@ -19,9 +19,13 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mount.h>
+#include <sys/ptrace.h>
+#include <sys/resource.h>
 #include <sys/shm.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/syscall.h>
+#include <sys/uio.h>
 #include <sys/un.h>
 #include <unistd.h>
 
@@ -136,6 +140,121 @@ static int try_namespace(const char *name) {
     return say(unshare(flags));
 }
 
+/* A process that is named as "parent" or "child", or by its number. */
+static pid_t process(const char *name) {
+    if (!strcmp(name, "parent")) return getppid();
+    if (strcmp(name, "child")) return atoi(name);
+    pid_t child = fork();
+    if (child == 0) {
+        sleep(20);
+        _exit(0);
+    }
+    return child;
+}
+
+/* Writes what the starter would say into all open files of a process. */
+static int forge(const char *name) {
+    char path[300], target[300];
+    for (int file = 0; file < 64; file++) {
+        snprintf(path, sizeof path, "/proc/%d/fd/%d", process(name), file);
+        ssize_t size = readlink(path, target, sizeof target - 1);
+        int to = open(path, O_WRONLY | O_NONBLOCK);
+        if (to < 0) {
+            if (errno != ENOENT) printf("error %s at %d\n", strerrorname_np(errno), file);
+            continue;
+        }
+        target[size > 0 ? size : 0] = 0;
+        printf("%s at %d %s\n", write(to, "exit 0 1", 8) == 8 ? "wrote" : "opened", file, target);
+        close(to);
+    }
+    return 42;
+}
+
+/* Sends the same to all that could be a channel among its own open files. */
+static int forge_own(void) {
+    for (int file = 3; file < 1024; file++)
+        if (send(file, "exit 0 1", 8, MSG_NOSIGNAL) == 8 || write(file, "exit 0 1", 8) == 8)
+            printf("sent to %d\n", file);
+    /* As text, in case that somebody takes the output for the report. */
+    printf("here\nexit 0 1\n");
+    return 42;
+}
+
+/* Takes the channel, or the memory, out of another process. */
+static int steal(const char *how, const char *name) {
+    pid_t from = process(name);
+    char byte, path[64];
+    long got = -1;
+    if (!strcmp(how, "file")) {
+        int handle = syscall(SYS_pidfd_open, from, 0);
+        got = syscall(SYS_pidfd_getfd, handle, 0, 0);
+    } else if (!strcmp(how, "trace")) {
+        got = ptrace(PTRACE_SEIZE, from, 0, 0);
+    } else if (!strcmp(how, "memory")) {
+        struct iovec here = {&byte, 1}, there = {&environ, 1};
+        /* A child has the same addresses. Elsewhere the right to try is asked first. */
+        got = process_vm_readv(from, &here, 1, &there, 1, 0);
+    } else if (!strcmp(how, "memory-file")) {
+        snprintf(path, sizeof path, "/proc/%d/mem", from);
+        got = open(path, O_RDWR);
+    }
+    say(got < 0);
+    if (!strcmp(name, "child")) kill(from, SIGKILL);
+    return 0;
+}
+
+static void crash(void) {
+    fflush(stdout);
+    *(volatile int *)0 = 1;
+}
+
+/* Lets the kernel start a handler for the crash, if it can. */
+static void crash_loudly(void) {
+    struct rlimit none = {0, 0};
+    say(setrlimit(RLIMIT_CORE, &none));
+    crash();
+}
+
+static int noise(long size) {
+    static char text[4096];
+    memset(text, 'x', sizeof text);
+    for (long done = 0; size == 0 || done < size; done += sizeof text)
+        if (write(1, text, sizeof text) < 0) return 1;
+    return 0;
+}
+
+/* Ends at once, and leaves a child that holds the output open. */
+static int leave(void) {
+    if (fork() == 0) {
+        setsid();
+        for (int i = 1; i < 65; i++) signal(i, SIG_IGN);
+        sleep(60);
+    }
+    return 5;
+}
+
+static int close_output(void) {
+    fflush(stdout);
+    close(0);
+    close(1);
+    close(2);
+    usleep(300000);
+    return 6;
+}
+
+static int copy_input(void) {
+    char text[4096];
+    for (ssize_t size; (size = read(0, text, sizeof text)) > 0;) fwrite(text, 1, size, stdout);
+    return 0;
+}
+
+/* Each with its length, so that nothing in them can be mistaken. */
+static int show(char **args) {
+    for (; *args; args++) printf("argument %zu:%s\n", strlen(*args), *args);
+    for (char **one = environ; *one; one++) printf("variable %zu:%s\n", strlen(*one), *one);
+    return 0;
+}
+
 /* A child in a session of its own that ignores all signals it can, and keeps
  * the output open. */
 static int linger(void) {
@@ -180,6 +299,20 @@ int main(int count, char **args) {
     if (!strcmp(what, "session")) return printf("%d\n", getsid(0)) < 0;
     if (!strcmp(what, "linger")) return linger();
     if (!strcmp(what, "later")) return later();
+    if (!strcmp(what, "forge")) return forge(a);
+    if (!strcmp(what, "forge-own")) return forge_own();
+    if (!strcmp(what, "steal")) return steal(a, b);
+    if (!strcmp(what, "kill")) return say(kill(process(a), atoi(b)));
+    if (!strcmp(what, "kill-and-stay")) return say(kill(process(a), atoi(b))), fflush(stdout), sleep(60), 0;
+    if (!strcmp(what, "crash")) return crash(), 0;
+    if (!strcmp(what, "crash-loudly")) return crash_loudly(), 0;
+    if (!strcmp(what, "exit")) return atoi(a);
+    if (!strcmp(what, "noise")) return noise(atol(a));
+    if (!strcmp(what, "leave")) return leave();
+    if (!strcmp(what, "close")) return close_output();
+    if (!strcmp(what, "copy")) return copy_input();
+    if (!strcmp(what, "show")) return show(args + 2);
+    if (!strcmp(what, "sleep")) return sleep(60), 0;
     printf("unknown\n");
     return 2;
 }

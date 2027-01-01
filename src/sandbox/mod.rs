@@ -4,17 +4,33 @@
 //! how it is shut in, so that a virtual machine could take the place of `bwrap`.
 
 mod bwrap;
+mod channel;
 mod spawn;
+pub mod starter;
 
 use std::ffi::OsString;
-use std::io;
+use std::fs::File;
+use std::io::{self, PipeReader, PipeWriter, Read, Write};
+use std::os::fd::OwnedFd;
 use std::path::PathBuf;
-use std::process::{Child, ChildStderr, ChildStdout, ExitStatus};
+use std::process::{Child, ExitStatus};
+use std::time::{Duration, Instant};
 
+use rustix::event::{PollFd, PollFlags, Timespec, poll};
+use rustix::fs::{OFlags, fcntl_setfl};
+
+pub use channel::Reason;
+use channel::{Received, Report, receive_report};
 pub use spawn::Spawner;
 
 /// The program that makes the sandbox.
 pub const BWRAP: &str = "/usr/bin/bwrap";
+
+/// How much of the output and of the errors is kept, each.
+pub const KEPT: usize = 1_000_000;
+
+/// How long the output is still read when all that wrote it has been ended.
+const REST: Duration = Duration::from_secs(2);
 
 /// What is to run in a sandbox of its own.
 #[derive(Debug, Clone)]
@@ -24,16 +40,23 @@ pub struct Order {
     pub work: PathBuf,
     /// The path of the program inside, such as `/work/seven`.
     pub program: OsString,
+    /// They reach the program exactly as they are.
     pub arguments: Vec<OsString>,
+    /// The program gets these and `PATH`, and nothing else.
+    pub environment: Vec<(OsString, OsString)>,
 }
 
-/// Why nothing was started.
+/// Why there is no result.
 #[derive(Debug)]
 pub enum Error {
     /// The program that makes the sandbox is not there.
     Missing,
-    /// A text has a zero byte in it, or a path is not absolute.
+    /// A text has a zero byte in it, a path is not absolute, or a name of the
+    /// environment is empty or has `=` in it.
     Invalid,
+    /// The sandbox was refused. What was said about it can have paths of this
+    /// machine.
+    Refused(String),
     /// The thread that starts programs is gone.
     Ended,
     Failed(io::Error),
@@ -44,6 +67,7 @@ impl std::fmt::Display for Error {
         match self {
             Error::Missing => f.write_str("bwrap is not installed"),
             Error::Invalid => f.write_str("this cannot be passed to a program"),
+            Error::Refused(message) => write!(f, "the sandbox does not work: {message}"),
             Error::Ended => f.write_str("the service is ending"),
             Error::Failed(error) => write!(f, "the sandbox could not be started: {error}"),
         }
@@ -52,25 +76,102 @@ impl std::fmt::Display for Error {
 
 impl std::error::Error for Error {}
 
+/// How a program came to its end.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Ended {
+    Exit(u8),
+    Signal(u8),
+    /// Its time was over.
+    Timeout,
+    NotStarted(Reason),
+    /// It is not known. The program has probably ended the starter.
+    StarterLost,
+}
+
+/// What a program did. All of it is untrusted.
+#[derive(Debug)]
+pub struct Outcome {
+    pub ended: Ended,
+    /// At most [`KEPT`] bytes, from the beginning.
+    pub output: Vec<u8>,
+    pub errors: Vec<u8>,
+    /// Whether some of the output or errors was left out.
+    pub cut: bool,
+    pub duration: Duration,
+}
+
+/// The service's ends of a program's input, output and errors.
+pub type Files = (PipeWriter, PipeReader, PipeReader);
+
 /// A sandbox with a program in it. It ends, with all that runs in it, when
 /// this is dropped.
 #[derive(Debug)]
 pub struct Sandbox {
     child: Child,
+    channel: OwnedFd,
+    /// What `bwrap` and the starter say. A program can write there too.
+    messages: PipeReader,
+    files: Option<Files>,
 }
 
 impl Sandbox {
-    /// What the program writes. Can be taken once. It is untrusted, and can be
-    /// without end.
-    pub fn take_output(&mut self) -> Option<(ChildStdout, ChildStderr)> {
-        Some((self.child.stdout.take()?, self.child.stderr.take()?))
+    /// Gives the program its input, waits for its end, and ends all else that
+    /// runs inside.
+    pub fn run(mut self, input: &[u8], time: Duration) -> Result<Outcome, Error> {
+        let start = Instant::now();
+        let files = self.take_files().ok_or(Error::Invalid)?;
+        let mut pipes = Pipes::new(files, input).map_err(Error::Failed)?;
+        let mut here = false;
+        let (ended, duration) = loop {
+            let Some(left) = time.checked_sub(start.elapsed()) else {
+                break (Ended::Timeout, None);
+            };
+            if !pipes
+                .wait(Some(&self.channel), left)
+                .map_err(Error::Failed)?
+            {
+                continue;
+            }
+            match receive_report(&self.channel) {
+                Received::Nothing => {}
+                Received::Report(Report::Here) if !here => here = true,
+                Received::Report(Report::Exit(code, time)) if here => {
+                    break (Ended::Exit(code), Some(time));
+                }
+                Received::Report(Report::Signal(number, time)) if here => {
+                    break (Ended::Signal(number), Some(time));
+                }
+                Received::Report(Report::NotStarted(reason)) if here => {
+                    break (Ended::NotStarted(reason), Some(Duration::ZERO));
+                }
+                _ if here => break (Ended::StarterLost, None),
+                _ => return Err(Error::Refused(self.message())),
+            }
+        };
+        // No report can claim more than really went by.
+        let duration = duration.unwrap_or(Duration::MAX).min(start.elapsed());
+
+        // A child can hold the output open for ever, so it does not decide.
+        self.end().map_err(Error::Failed)?;
+        let rest = Instant::now();
+        while let Some(left) = REST.checked_sub(rest.elapsed())
+            && !pipes.are_over()
+        {
+            pipes.wait(None, left).map_err(Error::Failed)?;
+        }
+        Ok(Outcome {
+            ended,
+            output: pipes.output.kept,
+            errors: pipes.errors.kept,
+            cut: pipes.output.cut || pipes.errors.cut,
+            duration,
+        })
     }
 
-    /// How `bwrap` ended, if it has. It gives the exit code of the program, and
-    /// 128 and the number for a signal. So this does not say for sure how the
-    /// program ended.
-    pub fn ended(&mut self) -> io::Result<Option<ExitStatus>> {
-        self.child.try_wait()
+    /// For who wants to read and write by itself, in place of [`Sandbox::run`].
+    /// They can be taken once.
+    pub fn take_files(&mut self) -> Option<Files> {
+        self.files.take()
     }
 
     /// Ends all that runs inside.
@@ -80,6 +181,17 @@ impl Sandbox {
         self.child.kill()?;
         self.child.wait()
     }
+
+    /// Why there is no sandbox.
+    fn message(&mut self) -> String {
+        // All that it said is in the pipe once it is over. An error here means
+        // that there is less to say.
+        let _ = self.end();
+        let _ = fcntl_setfl(&self.messages, OFlags::NONBLOCK);
+        let mut bytes = Vec::new();
+        let _ = (&self.messages).take(1000).read_to_end(&mut bytes);
+        String::from_utf8_lossy(&bytes).trim_end().to_owned()
+    }
 }
 
 impl Drop for Sandbox {
@@ -87,4 +199,119 @@ impl Drop for Sandbox {
         // It fails only if the sandbox is over already.
         let _ = self.end();
     }
+}
+
+/// The input, output and errors of a program, none of which may hold up the
+/// others: a program that never reads, or that writes without end.
+struct Pipes<'a> {
+    /// What is still to be written. `None` once that is over.
+    input: Option<(File, &'a [u8])>,
+    output: Kept,
+    errors: Kept,
+}
+
+impl<'a> Pipes<'a> {
+    fn new((to, output, errors): Files, input: &'a [u8]) -> io::Result<Pipes<'a>> {
+        Ok(Pipes {
+            input: Some((without_waiting(to.into())?, input)),
+            output: Kept::new(without_waiting(output.into())?),
+            errors: Kept::new(without_waiting(errors.into())?),
+        })
+    }
+
+    fn are_over(&self) -> bool {
+        self.output.from.is_none() && self.errors.from.is_none()
+    }
+
+    /// Waits until something can be done, and does it. Says whether there is
+    /// something on the channel.
+    fn wait(&mut self, channel: Option<&OwnedFd>, time: Duration) -> io::Result<bool> {
+        let mut files = Vec::with_capacity(4);
+        if let Some(channel) = channel {
+            files.push(PollFd::new(channel, PollFlags::IN));
+        }
+        for kept in [&self.output, &self.errors] {
+            if let Some(from) = &kept.from {
+                files.push(PollFd::new(from, PollFlags::IN));
+            }
+        }
+        if let Some((to, _)) = &self.input {
+            files.push(PollFd::new(to, PollFlags::OUT));
+        }
+        let time = Timespec::try_from(time).map_err(|_| io::ErrorKind::InvalidInput)?;
+        match poll(&mut files, Some(&time)) {
+            Ok(_) | Err(rustix::io::Errno::INTR) => {}
+            Err(error) => return Err(error.into()),
+        }
+        let reported = channel.is_some() && !files[0].revents().is_empty();
+        drop(files);
+
+        // None of these waits, so it does no harm to try all.
+        self.output.read();
+        self.errors.read();
+        self.write();
+        Ok(reported)
+    }
+
+    fn write(&mut self) {
+        let Some((to, rest)) = &mut self.input else {
+            return;
+        };
+        match to.write(rest) {
+            Ok(size) if size < rest.len() => *rest = &rest[size..],
+            Err(error) if waits(&error) => {}
+            // All is written, or the program does not want it. Closing it tells
+            // the program that there is no more.
+            _ => self.input = None,
+        }
+    }
+}
+
+/// What a program wrote, up to a limit. The rest is read too, so that the
+/// program does not stand still.
+struct Kept {
+    /// `None` once it is over.
+    from: Option<File>,
+    kept: Vec<u8>,
+    cut: bool,
+}
+
+impl Kept {
+    fn new(from: File) -> Kept {
+        Kept {
+            from: Some(from),
+            kept: Vec::new(),
+            cut: false,
+        }
+    }
+
+    fn read(&mut self) {
+        let Some(from) = &mut self.from else {
+            return;
+        };
+        let mut bytes = [0; 65536];
+        match from.read(&mut bytes) {
+            Ok(0) => self.from = None,
+            Ok(size) => {
+                let room = (KEPT - self.kept.len()).min(size);
+                self.kept.extend_from_slice(&bytes[..room]);
+                self.cut |= room < size;
+            }
+            Err(error) if waits(&error) => {}
+            Err(_) => self.from = None,
+        }
+    }
+}
+
+/// Reading and writing then never waits.
+fn without_waiting(file: OwnedFd) -> io::Result<File> {
+    fcntl_setfl(&file, OFlags::NONBLOCK)?;
+    Ok(File::from(file))
+}
+
+fn waits(error: &io::Error) -> bool {
+    matches!(
+        error.kind(),
+        io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
+    )
 }
