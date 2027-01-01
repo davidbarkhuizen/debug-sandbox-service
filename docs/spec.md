@@ -207,11 +207,12 @@ Made with `bwrap` (Bubblewrap) for each job and each session. No argument of a c
 | `/work`, the build folder | Read only | Read only |
 | `/src`, the source and its includes | Read only | Not there |
 | `/out`, in memory, new for each job, 64 MB (`--size 64000000 --tmpfs /out`) | Can be written | Not there |
-| `/tmp`, in memory | Yes | Yes. The program starts here |
-| `/proc`, `/dev` | Small ones of its own | The same |
+| `/tmp`, in memory, 64 MB | Yes | Yes. The program starts here |
+| `/proc`, `/dev` | Small ones of its own. In `/dev`, only `/dev/shm` can be written, and has 64 MB. `/proc/keys` cannot be read: it names the keys that the account has in the kernel [T] | The same |
 | `/etc/alternatives` | Read only: `cc` is a link to it, and does not run without [T] | The same |
 | Everything else: home, `/etc`, sockets, other processes | Not there | Not there |
 | Network | None | None |
+| Name of the machine | `sandbox`. Otherwise a program reads the real one [T] | The same |
 | Environment | `PATH` only | `PATH`, and what the call gives |
 | `/` itself | Read only (`--remount-ro /`): otherwise it can be written, in memory [T] | The same |
 
@@ -219,7 +220,7 @@ Made with `bwrap` (Bubblewrap) for each job and each session. No argument of a c
 
 **The service's own files** are in a folder that no sandbox can write to: `$XDG_RUNTIME_DIR/debug-sandbox-service` for a unit of the user, and `/var/cache/debug-sandbox-service` for the unit of the system. It opens them without following links and without leaving the folder (`openat2` with `RESOLVE_BENEATH` and `RESOLVE_NO_SYMLINKS`).
 
-**Hardening.** `--unshare-all --unshare-user --disable-userns` lets nothing inside make further namespaces, where many defects of Linux were found. `--disable-userns` needs `--unshare-user` beside it, or `bwrap` refuses [T]. A list of refused system calls (`--seccomp` [H]) comes on top: `bpf`, `perf_event_open`, `userfaultfd`, `io_uring`, kernel modules, keys. It leaves `ptrace` and `personality`, which GDB needs. With such a list, GDB with breakpoints and watchpoints, `strace`, `cc` and the linker all worked [T]. Calls by the 32-bit and x32 ways are refused altogether: `int 0x80` would get round a list for 64 bits. Sockets are allowed only as `AF_UNIX`, `AF_INET` and `AF_INET6`: others, such as `AF_VSOCK`, are not held by a network of its own. `--new-session` keeps a program from the terminal in which the service was started. The arguments of `bwrap` are passed by `--args`, or a program can read them in `/proc/1/cmdline`, with paths of the machine [T]. Some paths are still in `mountinfo`, so none of them may have the name of a user: the service's own binary gets into the sandbox as a copy (`--file`), and not by its path, and the folders of the service are not in a home (below).
+**Hardening.** `--unshare-all --unshare-user --disable-userns` lets nothing inside make further namespaces, where many defects of Linux were found. `--disable-userns` needs `--unshare-user` beside it, or `bwrap` refuses [T]. A list of refused system calls (`--seccomp` [H]) comes on top: `bpf`, `perf_event_open`, `userfaultfd`, `io_uring`, kernel modules, keys. It leaves `ptrace` and `personality`, which GDB needs. With such a list, GDB with breakpoints and watchpoints, `strace`, `cc` and the linker all worked [T]. Calls by the 32-bit and x32 ways are refused altogether: `int 0x80` would get round a list for 64 bits. Sockets are allowed only as `AF_UNIX`, `AF_INET` and `AF_INET6`: others, such as `AF_VSOCK`, are not held by a network of its own. `--new-session` keeps a program from the terminal in which the service was started. The arguments of `bwrap` are passed by `--args`, or a program can read them in `/proc/1/cmdline`, with paths of the machine [T]. `bwrap` itself gets an empty environment: `--clearenv` is only for the program, and in `/proc/1/environ` that of the service could still be read [T]. Some paths are still in `mountinfo`, so none of them may have the name of a user: the service's own binary gets into the sandbox as a copy (`--file`), and not by its path, and the folders of the service are not in a home (below).
 
 **`int 0x80` is a frequent mistake of models** in 64-bit code. If the program just disappeared, nobody would know why. So it is refused with `SECCOMP_RET_TRAP`: the program gets the signal `SIGSYS`, and the result says `int 0x80 is not allowed here: use syscall`. **In a debugger, the program then stands after the instruction,** and not at it. The address in `$_siginfo` is that one too [T]. The instruction has 2 bytes, so the service names the address 2 before it in `notes`.
 
@@ -275,7 +276,7 @@ Groups below a unit of the user worked, with limits of memory and processes, and
 
 ### Ending
 
-- `bwrap --die-with-parent` ends what is inside if the service dies. **It follows the thread that started it, and not the process:** when that thread ended, the sandbox was killed although the process went on [T]. So one thread starts all sandboxes, and lives as long as the service.
+- `bwrap --die-with-parent` ends what is inside if the service dies. **It follows the thread that started it, and not the process:** when that thread ended, the sandbox was killed although the process went on [T]. So one thread starts all sandboxes, and lives as long as the service. `bwrap` begins to follow it only a moment after its start: one that lost its parent before that ran on [T]. The control group ends that one too.
 - At its start, the service deletes what an earlier one left.
 - `SIGTERM` ends all contexts first.
 
