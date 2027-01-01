@@ -13,47 +13,11 @@ NAME=debug-sandbox-service
 GROUP=/sys/fs/cgroup/system.slice/$NAME.service
 CACHE=/var/cache/$NAME
 CLIENTS=/run/$NAME/service.json
-# All processes below one.
-below() {
-    local child
-    for child in $(pgrep -P "$1"); do
-        echo "$child"
-        below "$child"
-    done
-}
-# say SECONDS WHAT: begins a part, which has so long. One that hangs says what
-# ran, and ends the test. The limit of CI would only end it.
-watch=
-say() {
-    local seconds=$1
-    shift
-    printf '\n== %s (%s)\n' "$*" "$(date +%T)"
-    if [[ $watch ]]; then kill "$watch" 2>/dev/null || true; fi
-    (
-        trap - EXIT
-        sleep "$seconds" >/dev/null 2>&1
-        {
-            echo "FAILED: not over after $seconds s: $*"
-            ps -eo pid,ppid,etimes,stat,wchan:20,args --forest | cut -c1-200 | grep -v '\]$' || true
-            echo "-- what apt and dpkg did last, and whether a download goes on"
-            tail -n 15 target/setup /var/log/dpkg.log 2>/dev/null || true
-            ls -l /var/cache/apt/archives/partial /var/lib/apt/lists/partial || true
-            sleep 10
-            ls -l /var/cache/apt/archives/partial /var/lib/apt/lists/partial || true
-        } >&2
-        mine=$BASHPID
-        # It stands still while all below it is ended, and so cannot go on with that.
-        kill -STOP $$
-        # shellcheck disable=SC2046
-        kill -KILL $(below $$ | grep -vx "$mine") 2>/dev/null
-        kill $$
-        kill -CONT $$
-    ) &
-    watch=$!
-}
+# shellcheck source=systemd/limit.sh
+. systemd/limit.sh
 server=
 access=
-trap 'kill $watch $server $access 2>/dev/null || true' EXIT
+trap 'unwatch; kill $server $access 2>/dev/null || true' EXIT
 fail() {
     echo "FAILED: $*" >&2
     journalctl -u "$NAME" -n 60 -o cat --no-pager >&2 || true
@@ -81,9 +45,18 @@ say 240 "The machine"
 { grep -rl packages.microsoft.com /etc/apt/sources.list.d || true; } | xargs -r rm -v
 apt-get -qq -y purge 'php*' firefox google-chrome-stable microsoft-edge-stable azure-cli \
     >/dev/null || apt-get -qq -y purge 'php*' >/dev/null
+# A new Linux is some 200 MB, and is not started here. setup/test.sh tries that one is installed.
+# Not by apt-mark hold, as check.sh would still say that a newer one is offered.
+linux() {
+    dpkg-query -W -f '${source:Package} ${Package} ${Version}\n' | awk '$1 ~ /^linux/ && NF == 3 {
+        print "Package: " $2 "\nPin: version " $3 "\nPin-Priority: 1000\n" }'
+}
+linux >/etc/apt/preferences.d/linux
 # Its parts are shown, with the time of each.
 setup/setup.sh --clients 10.99.0.2 --yes | tee target/setup | grep --line-buffered '^== ' |
     while read -r part; do echo "$(date +%T) $part"; done
+linux | cmp - /etc/apt/preferences.d/linux || fail "another Linux was installed"
+if grep 'newer Linux is offered' target/setup; then fail "the check asks for another Linux"; fi
 
 say 90 "Installing, as docs/units.md says"
 install -m 755 target/debug/$NAME /usr/local/bin/
