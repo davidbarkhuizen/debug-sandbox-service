@@ -402,3 +402,67 @@ fn without_pytest_this_is_said() {
     assert_eq!(reply.error(), (424, "missing"));
     assert!(reply.body.to_string().contains("pytest is not on"));
 }
+
+#[test]
+fn tests_find_imports_in_src() {
+    let Some(dialog) = ready() else { return };
+    dialog.write("src/shop/__init__.py", "#");
+    dialog.write("src/shop/cart.py", "def total(all): return sum(all)\n");
+    // pytest itself is loaded before, and needs its own.
+    for name in ["json.py", "re.py", "pluggy.py", "pytest.py"] {
+        dialog.write(&format!("src/{name}"), "raise SystemExit('I ran')\n");
+    }
+    let source = "\
+import sys
+from shop.cart import total
+def test_it():
+    assert total([1, 2]) == 3
+    at = sys.path.index('/work')
+    assert sys.path[at + 1] == '/work/src'
+";
+    dialog.write("tests/test_cart.py", source);
+    let run = dialog.test(json!({}));
+    assert_eq!(counts(&run), [1, 0, 0, 0], "{run}");
+
+    // As a package, it is none of the places.
+    dialog.write("src/__init__.py", "#");
+    dialog.write(
+        "tests/test_cart.py",
+        "import sys\nfrom src.shop.cart import total\n\
+         def test_it(): assert '/work/src' not in sys.path\n",
+    );
+    let run = dialog.test(json!({}));
+    assert_eq!(counts(&run), [1, 0, 0, 0], "{run}");
+}
+
+#[test]
+fn a_note_says_how_tests_find_a_module() {
+    let Some(dialog) = ready() else { return };
+    dialog.write("services/billing/shop/cart.py", "one = 1\n");
+    let test = "from shop.cart import one\ndef test_it(): assert one == 1\n";
+    dialog.write("services/billing/tests/test_cart.py", test);
+    let is_told = |run: &Value| {
+        has_note(
+            run,
+            "shop is in the program, in services/billing, and was not found",
+        ) && has_note(
+            run,
+            "set PYTHONPATH in environment_vars of run_python. For tests, use module: pytest there",
+        )
+    };
+    let run = dialog.test(json!({}));
+    assert!(counts(&run) == [0, 0, 1, 0] && is_told(&run), "{run}");
+    let arguments = json!({
+        "module": "pytest", "environment_vars": { "PYTHONPATH": "services/billing" },
+    });
+    let run = result(&dialog.call("run_python", arguments));
+    assert!(
+        run["exit_code"] == 0 && run["stdout"].to_string().contains("1 passed"),
+        "{run}"
+    );
+
+    // pytest then does not begin, and says it only in its output.
+    dialog.write("services/billing/tests/conftest.py", "import shop.cart\n");
+    let run = dialog.test(json!({ "tests": ["services/billing/tests"] }));
+    assert!(run["exit_code"] == 4 && is_told(&run), "{run}");
+}

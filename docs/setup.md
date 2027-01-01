@@ -94,4 +94,4 @@ Keep the present connection open, and try a second one before you close it.
 
 ## How it is tested
 
-`setup/test.sh` runs in CI, on a virtual machine with Ubuntu 26.04 that is thrown away. It runs the setup twice, once more with a made-up new Linux, which has to be installed and then named as waiting for a restart, and then tries the firewall from a second network address that may come in and one that may not. **That machine is not a clean installation,** as it has many more packages. A restart is not tried there either, so `check.sh` has to be run again after one.
+`setup/test.sh` runs in CI, on a virtual machine with Ubuntu 26.04 that is thrown away. It runs the setup twice, once more with a made-up new Linux, which has to be installed and then named as waiting for a restart, and then tries the firewall from a second network address that may come in and one that may not. **That machine is not a clean installation,** as it has many more packages. A restart is not tried there either. It was [tried on a machine of its own](units.md#on-a-machine-of-its-own), and `check.sh` has to be run again after one.

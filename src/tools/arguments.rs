@@ -15,6 +15,9 @@ pub const TEXTS: usize = 32;
 /// The most characters of each of them.
 pub const TEXT: usize = 1_000;
 
+/// The most files in a list.
+pub const FILES: usize = 100;
+
 #[derive(Debug)]
 pub struct Argument {
     pub name: &'static str,
@@ -43,8 +46,9 @@ pub enum Kind {
 /// A file as a client sends it.
 #[derive(Debug, PartialEq, Eq)]
 pub struct File {
-    /// The last part of its path. Nothing is known of it: it is the client's.
-    pub name: String,
+    /// The path in the client's workspace. Nothing is known of it: it is the
+    /// client's. A tool that writes the file has to check it.
+    pub path: String,
     pub content: Vec<u8>,
 }
 
@@ -78,7 +82,7 @@ impl Argument {
             Kind::Flag => (json!({ "type": "boolean" }), String::new()),
             Kind::Files => (
                 json!({ "type": "array", "items": { "type": "string" } }),
-                format!("1 to {TEXTS}"),
+                format!("1 to {FILES}"),
             ),
         };
         let description = match &*limits {
@@ -143,10 +147,10 @@ impl Argument {
             Kind::Files => {
                 let list = value
                     .as_array()
-                    .filter(|list| (1..=TEXTS).contains(&list.len()));
+                    .filter(|list| (1..=FILES).contains(&list.len()));
                 let good = list.is_some_and(|list| list.iter().all(is_file));
                 good.then_some(())
-                    .ok_or_else(|| format!("has to be a list of 1 to {TEXTS} files"))
+                    .ok_or_else(|| format!("has to be a list of 1 to {FILES} files"))
             }
         }
     }
@@ -155,7 +159,7 @@ impl Argument {
 fn is_file(value: &Value) -> bool {
     value.as_object().is_some_and(|file| {
         file.len() == 2
-            && ["name", "base64"]
+            && ["path", "base64"]
                 .iter()
                 .all(|field| file.get(*field).is_some_and(Value::is_string))
     })
@@ -225,7 +229,7 @@ impl<'a> Arguments<'a> {
             .collect()
     }
 
-    /// No two have the same name.
+    /// No two have the same path.
     pub fn files(&self, name: &str) -> Result<Vec<File>, Error> {
         let list = self.get(name).and_then(Value::as_array);
         let list = list.into_iter().flatten();
@@ -234,15 +238,14 @@ impl<'a> Arguments<'a> {
                 .decode(file["base64"].as_str().unwrap_or_default())
                 .map_err(|_| Error::invalid(format!("{name} has a file that is no base64")))?;
             Ok(File {
-                name: file["name"].as_str().unwrap_or_default().to_owned(),
+                path: file["path"].as_str().unwrap_or_default().to_owned(),
                 content,
             })
         });
         let files = files.collect::<Result<Vec<_>, Error>>()?;
-        let names: BTreeSet<_> = files.iter().map(|file| &file.name).collect();
-        if names.len() < files.len() {
-            let message = format!("two of {name} have the same name, and folders are not kept");
-            return Err(Error::invalid(message));
+        let paths: BTreeSet<_> = files.iter().map(|file| &file.path).collect();
+        if paths.len() < files.len() {
+            return Err(Error::invalid(format!("two of {name} have the same path")));
         }
         Ok(files)
     }
@@ -283,7 +286,7 @@ mod tests {
     fn what_fits_is_taken() {
         let given = json!({
             "text": "ä\n\0xy", "list": ["a", "-b", ""], "pairs": { "A": "b=c", "é": "" },
-            "number": 120, "flag": true, "files": [{ "name": "a.py", "base64": "AP8=" }],
+            "number": 120, "flag": true, "files": [{ "path": "shop/a.py", "base64": "AP8=" }],
         });
         assert_eq!(check(KNOWN, &given), Ok(()));
         let all = Arguments::new(KNOWN, given.as_object().expect("it")).expect("good");
@@ -292,7 +295,7 @@ mod tests {
         assert_eq!(all.pairs("pairs"), [("A", "b=c"), ("é", "")]);
         assert_eq!((all.number("number"), all.flag("flag")), (Some(120), true));
         let file = File {
-            name: "a.py".into(),
+            path: "shop/a.py".into(),
             content: vec![0, 255],
         };
         assert_eq!(all.files("files"), Ok(vec![file]));
@@ -311,7 +314,7 @@ mod tests {
     #[test]
     fn what_does_not_fit_is_refused() {
         let long = "x".repeat(TEXT + 1);
-        let file = json!({ "name": "a", "base64": "" });
+        let file = json!({ "path": "a", "base64": "" });
         let many: Map<_, _> = (0..=TEXTS).map(|n| (n.to_string(), "".into())).collect();
         for (name, value) in [
             ("text", json!("123456")),
@@ -341,13 +344,11 @@ mod tests {
             ("files", json!([])),
             ("files", json!("a.py")),
             ("files", json!(["a.py"])),
-            ("files", json!([{ "name": "a" }])),
-            ("files", json!([{ "name": "a", "base64": 1 }])),
-            (
-                "files",
-                json!([{ "name": "a", "base64": "", "path": "/a" }]),
-            ),
-            ("files", json!(vec![file; TEXTS + 1])),
+            ("files", json!([{ "path": "a" }])),
+            ("files", json!([{ "path": "a", "base64": 1 }])),
+            ("files", json!([{ "name": "a", "base64": "" }])),
+            ("files", json!([{ "path": "a", "base64": "", "name": "a" }])),
+            ("files", json!(vec![file; FILES + 1])),
         ] {
             let wrong = check(KNOWN, &json!({ name: value })).expect_err(name);
             assert!(wrong.starts_with(name), "{value}: {wrong}");
@@ -383,11 +384,11 @@ mod tests {
             all.files("files").map_err(|error| error.code)
         };
         for wrong in ["A", "AP8", "AP8=\n", "A-_=", "AP9="] {
-            let files = json!([{ "name": "a", "base64": wrong }]);
+            let files = json!([{ "path": "a", "base64": wrong }]);
             assert_eq!(code(files), Err("invalid_request"), "{wrong:?}");
         }
-        let file = json!({ "name": "a", "base64": "" });
+        let file = json!({ "path": "a/b", "base64": "" });
         assert_eq!(code(json!([file, file])), Err("invalid_request"));
-        assert!(code(json!([file, { "name": "b", "base64": "" }])).is_ok());
+        assert!(code(json!([file, { "path": "b", "base64": "" }])).is_ok());
     }
 }

@@ -2,6 +2,7 @@
 # so that nothing is imported from there either. Paths come as JSON. For each
 # file, one line goes out as soon as it is known: how many problems there are,
 # and the first of them. If Python does not survive a file, its line is missing.
+# The argument is the second place for imports, or empty.
 import ast
 import json
 import sys
@@ -9,6 +10,7 @@ import warnings
 
 MOST = 100  # Of the warnings of all files together that are sent.
 LONGEST = 300  # Characters of a message.
+SRC = sys.argv[1].removeprefix("/work/")
 
 try:
     from pyflakes import checker
@@ -46,6 +48,8 @@ def check(path, source):
 
 def hides(path):
     """The module of the standard library that has the same name."""
+    if SRC:
+        path = path.removeprefix(f"{SRC}/")
     first, _, rest = path.partition("/")
     if not rest:
         first = first.removesuffix(".py")

@@ -75,6 +75,26 @@ fn each_kind_of_mistake_is_found() {
     assert_eq!(problems(&found)[0].0, "data.txt:1 error");
 }
 
+/// As in the top folder, if `src` is a place for imports.
+#[test]
+fn names_of_python_are_noticed_in_src() {
+    let Some(dialog) = ready() else { return };
+    for path in [
+        "src/random.py",
+        "src/email/__init__.py",
+        "src/shop/random.py",
+        "other/random.py",
+    ] {
+        dialog.write(path, "x = 1\n");
+    }
+    let found = dialog.check(json!({}));
+    let places: Vec<_> = problems(&found).into_iter().map(|one| one.0).collect();
+    let wanted = ["src/email/__init__.py:1 warning", "src/random.py:1 warning"];
+    assert_eq!(places, wanted, "{found}");
+    dialog.write("src/__init__.py", "#");
+    assert_eq!(dialog.check(json!({}))["problems"], json!([]));
+}
+
 /// Each of these ends Python if it is run or imported, also by the check itself.
 #[test]
 fn nothing_is_run() {
