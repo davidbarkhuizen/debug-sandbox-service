@@ -16,17 +16,6 @@ const SIGKILL: &str = "9";
 const SIGTERM: &str = "15";
 const SIGSTOP: &str = "19";
 
-/// A crash can start a handler outside the sandbox. This is for a machine on
-/// which that does no harm.
-fn may_crash() -> bool {
-    let handler = std::fs::read_to_string("/proc/sys/kernel/core_pattern").expect("a pattern");
-    if std::env::var_os("CI").is_some() || !handler.starts_with('|') {
-        return true;
-    }
-    println!("SKIPPED: a crash would start {handler}");
-    false
-}
-
 #[test]
 fn a_crash_and_an_exit_code_are_told_apart() {
     let Some(place) = Place::new() else { return };
@@ -38,11 +27,11 @@ fn a_crash_and_an_exit_code_are_told_apart() {
     let outcome = place.run(&["kill-and-stay", "0", SIGTERM]);
     assert_eq!(outcome.ended, Ended::Signal(15), "to its own group");
 
-    if may_crash() {
-        let outcome = place.run(&["crash"]);
-        Tried::new("crash", &outcome.output);
-        assert_eq!(outcome.ended, Ended::Signal(11));
-    }
+    // The limit of the starter keeps the handler of this machine away: see
+    // `a_crash_starts_no_handler`.
+    let outcome = place.run(&["crash"]);
+    Tried::new("crash", &outcome.output);
+    assert_eq!(outcome.ended, Ended::Signal(11));
 }
 
 #[test]
@@ -205,7 +194,8 @@ fn a_closed_output_or_a_child_does_not_hold_up_the_answer() {
     let outcome = place.run(&["leave"]);
     assert_eq!(outcome.ended, Ended::Exit(5));
     Tried::new("leave", &outcome.output);
-    assert!(start.elapsed() < Duration::from_secs(5));
+    // The rest of the output would be waited for as long as this.
+    assert!(start.elapsed() < Duration::from_secs(2));
 }
 
 #[test]
@@ -360,10 +350,8 @@ fn a_crash_starts_no_handler() {
     assert_eq!(outcome.ended, Ended::Signal(11));
     copy("crash-loudly");
     let outcome = place.run_program("/work/crash-loudly", &["crash-loudly"]);
-    println!(
-        "with a limit of its own: {:?}",
-        String::from_utf8_lossy(&outcome.output)
-    );
+    let loudly = Tried::new("crash-loudly", &outcome.output);
+    assert!(loudly.found().is_some(), "it sets its own limit");
     assert_eq!(outcome.ended, Ended::Signal(11));
 
     // Outside, the handler does start.
@@ -376,9 +364,8 @@ fn a_crash_starts_no_handler() {
         std::thread::sleep(Duration::from_millis(200));
     }
     std::thread::sleep(Duration::from_secs(2));
-    println!(
-        "handler after a program set its own limit: {}",
-        was_handled("crash-loudly")
-    );
+    // A program can still set the limit to 0, and the handler runs. This is
+    // open until such calls are refused, and then has to be `false`.
+    assert!(was_handled("crash-loudly"));
     assert!(!was_handled("crash-quiet"));
 }

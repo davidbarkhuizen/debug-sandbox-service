@@ -107,13 +107,15 @@ What is particular to this service:
 
 ### The service as a starter
 
-From outside `bwrap`, a crash by signal 11 and a program that calls `exit(139)` look the same, and a program that is not there looks like one that ended with 1 [T]. So a small starter runs inside: the service's own binary, bound read only. It starts the program and reports how it really ended, or why it did not start.
+From outside `bwrap`, a crash by signal 11 and a program that calls `exit(139)` look the same, and a program that is not there looks like one that ended with 1 [T]. So a small starter runs inside: the service's own binary, bound read only. It starts the program and reports how it really ended, or why it did not start. It is a copy that can be run and not read, as the binary has paths of the machine where it was built.
 
 **The report can be attacked.** With a pipe, a program wrote a false report into it, through `/proc` [T]. So:
 
 - **All channels out of the sandbox are pairs of sockets:** those of the starter, of GDB and of `strace`. They are closed in the program that is started
 - **`strace` writes to its standard error, and that is the socket.** With `-o`, it cannot write to one: `No such device or address` [T]. A shell between `strace` and the program gives the program its own output. The calls of that shell, before the second `execve`, are left out. The service reads the socket all the time: if nobody reads, `strace` and the program stand still [T]
-- The service takes one report, only from the starter, and treats it as untrusted, as all that comes from inside
+- The starter is closed to the other processes of the sandbox (`PR_SET_DUMPABLE` 0): its open files, its memory and its environment cannot be read [T]. The program is in a group of processes of its own, so that a signal to that group does not reach the starter
+- The service takes one report, only from the starter, and treats it as untrusted, as all that comes from inside. It has at most 64 bytes and one of a few forms. All else counts as `starter_lost`
+- Once the program is over, the service ends the sandbox. So a child that holds the output open does not hold up the answer [T]
 - A program can still end the starter. Then the result says `starter_lost`, and not that all went well
 
 ### How building works
@@ -207,6 +209,7 @@ Made with `bwrap` (Bubblewrap) for each job and each session. No argument of a c
 | `/work`, the build folder | Read only | Read only |
 | `/src`, the source and its includes | Read only | Not there |
 | `/out`, in memory, new for each job, 64 MB (`--size 64000000 --tmpfs /out`) | Can be written | Not there |
+| `/starter`, a copy of the service's own binary | Can be run, and not read | The same |
 | `/tmp`, in memory, 64 MB | Yes | Yes. The program starts here |
 | `/proc`, `/dev` | Small ones of its own. In `/dev`, only `/dev/shm` can be written, and has 64 MB. `/proc/keys` cannot be read: it names the keys that the account has in the kernel [T] | The same |
 | `/etc/alternatives` | Read only: `cc` is a link to it, and does not run without [T] | The same |
@@ -233,6 +236,8 @@ Made with `bwrap` (Bubblewrap) for each job and each session. No argument of a c
 GDB starts with `-nx`, `auto-load off` and `debuginfod enabled off`.
 
 **Handlers for crashes** run outside the sandbox. On Ubuntu, `apport` gets each program that crashes [T], and might keep its memory. The guide for setting up turns that off, and `info` warns if it is on.
+
+**As a second protection, the starter limits core files to 1 byte.** With exactly that limit, the kernel starts no handler [T: with `systemd-coredump`, whose journal had no entry, and had one for the same crash outside]. **That holds only for a program that leaves the limit alone.** One that sets it to 0 gets the handler [T]. So the calls that change this limit belong on the list of refused system calls.
 
 ### Limits
 
