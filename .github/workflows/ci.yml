@@ -1,0 +1,55 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  test:
+    # By number: this system has the AppArmor profile that bwrap needs.
+    runs-on: ubuntu-26.04
+    timeout-minutes: 20
+    steps:
+      # The tests run hostile programs, so no token stays on the disk.
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install stable --profile minimal --component clippy,rustfmt && rustup default stable
+      - uses: Swatinem/rust-cache@v2.9.3
+      - run: cargo fmt --all --check
+      - run: cargo clippy --all-targets --locked -- -D warnings
+      - run: sudo apt-get update && sudo apt-get install -y bubblewrap binutils gcc libc6-dev gdb strace nasm openssh-server
+      # What the tests depend on. Nothing is changed.
+      - run: uname -r && systemctl --version | head -1 && sysctl kernel.apparmor_restrict_unprivileged_userns kernel.yama.ptrace_scope kernel.core_pattern
+      # With the output of tests that pass, as it shows that programs ran.
+      - run: cargo test --locked -- --show-output
+
+  oldest-rust:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - run: |
+          version=$(sed -n 's/^rust-version = "\(.*\)"$/\1/p' Cargo.toml)
+          rustup toolchain install "$version" --profile minimal && rustup default "$version"
+      - uses: Swatinem/rust-cache@v2.9.3
+      - run: cargo check --locked
+
+  dependencies:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      # Licences, known vulnerabilities and sources. See deny.toml.
+      - uses: EmbarkStudios/cargo-deny-action@v2.1.5

@@ -1,0 +1,17 @@
+[package]
+name = "debug-sandbox-service"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.96"
+license = "MIT"
+repository = "https://github.com/davidbarkhuizen/debug-sandbox-service"
+description = "Builds, runs and debugs native programs in a sandbox, over HTTP"
+publish = false
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[profile.release]
+lto = "fat"
+codegen-units = 1
+strip = true
