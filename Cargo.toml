@@ -8,6 +8,16 @@ repository = "https://github.com/davidbarkhuizen/debug-sandbox-service"
 description = "Builds, runs and debugs native programs in a sandbox, over HTTP"
 publish = false
 
+[dependencies]
+# Marks files that the service itself inherited, so that no sandbox gets them.
+# It needs `unsafe`, which stays there.
+close_fds = "0.3.2"
+# System calls without `unsafe` and without a part in C.
+rustix = { version = "1.1", features = ["fs"] }
+
+[dev-dependencies]
+tempfile = "3.27"
+
 [lints.rust]
 unsafe_code = "forbid"
 
