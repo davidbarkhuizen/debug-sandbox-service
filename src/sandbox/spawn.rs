@@ -5,18 +5,20 @@
 //! place where an open file is passed on, so that none gets into another
 //! sandbox that starts at the same moment.
 
+use std::ffi::OsStr;
 use std::fs::File;
-use std::io::{self, Seek, Write};
-use std::os::fd::AsRawFd;
+use std::io;
+use std::os::fd::{AsFd, AsRawFd};
+use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::Mutex;
 use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
 use std::thread::{self, JoinHandle};
 
-use rustix::fs::{MemfdFlags, memfd_create};
 use rustix::io::{FdFlags, fcntl_setfd};
 
+use super::channel::{self, Task, in_memory, send_task};
 use super::{Error, Order, Sandbox, bwrap};
 
 /// Held while a file can be passed on. The service has one [`Spawner`], but two
@@ -39,13 +41,16 @@ pub struct Spawner {
 }
 
 impl Spawner {
-    /// `bwrap` is the path of that program: [`super::BWRAP`].
-    pub fn new(bwrap: &Path) -> io::Result<Spawner> {
+    /// `bwrap` is the path of that program: [`super::BWRAP`]. `starter` is that
+    /// of this service, `/proc/self/exe`. It is read only now, so a newer
+    /// version that takes its place later does not matter.
+    pub fn new(bwrap: &Path, starter: &Path) -> io::Result<Spawner> {
         let bwrap = PathBuf::from(bwrap);
+        let starter = in_memory("starter", &std::fs::read(starter)?)?;
         let (requests, receiver) = sync_channel(0);
         let thread = thread::Builder::new()
             .name("spawner".into())
-            .spawn(move || serve(&bwrap, &receiver))?;
+            .spawn(move || serve(&bwrap, &starter, &receiver))?;
         Ok(Spawner {
             requests: Some(requests),
             thread: Some(thread),
@@ -74,50 +79,85 @@ impl Drop for Spawner {
     }
 }
 
-fn serve(bwrap: &Path, requests: &Receiver<Request>) {
+fn serve(bwrap: &Path, starter: &File, requests: &Receiver<Request>) {
     for request in requests {
         // If nobody waits for the answer, the sandbox ends as it is dropped.
-        let _ = request.answer.send(start(bwrap, &request.order));
+        let _ = request.answer.send(start(bwrap, starter, &request.order));
     }
 }
 
-fn start(bwrap: &Path, order: &Order) -> Result<Sandbox, Error> {
-    let arguments = in_memory(&bwrap::arguments(order)?).map_err(Error::Failed)?;
+fn start(bwrap: &Path, starter: &File, order: &Order) -> Result<Sandbox, Error> {
+    let task = task(order)?;
+    // Opened anew, as `bwrap` reads it from where the file stands.
+    let starter = File::open(format!("/proc/self/fd/{}", starter.as_raw_fd()));
+    let starter = starter.map_err(Error::Failed)?;
+    let arguments = bwrap::arguments(order, starter.as_raw_fd())?;
+    let arguments = in_memory("arguments", &arguments).map_err(Error::Failed)?;
+    launch(bwrap, starter, arguments, &task).map_err(|error| match error.kind() {
+        io::ErrorKind::NotFound => Error::Missing,
+        _ => Error::Failed(error),
+    })
+}
+
+/// What the starter gets, as bytes.
+fn task(order: &Order) -> Result<Vec<u8>, Error> {
+    let is_name = |name: &OsStr| !name.is_empty() && !name.as_bytes().contains(&b'=');
+    if !order.environment.iter().all(|(name, _)| is_name(name)) {
+        return Err(Error::Invalid);
+    }
+    // One of the order takes the place of this one.
+    let mut environment = vec![("PATH".into(), "/usr/bin".into())];
+    environment.extend(order.environment.iter().cloned());
+    let task = Task {
+        program: order.program.clone(),
+        arguments: order.arguments.clone(),
+        environment,
+    };
+    task.to_bytes().ok_or(Error::Invalid)
+}
+
+fn launch(bwrap: &Path, starter: File, arguments: File, task: &[u8]) -> io::Result<Sandbox> {
+    let (channel, theirs) = channel::pair()?;
+    let (messages, say) = io::pipe()?;
+    let (read, input) = io::pipe()?;
+    let (output, write) = io::pipe()?;
+    let (errors, write_errors) = io::pipe()?;
+    // It waits in the socket until the starter takes it.
+    send_task(
+        &channel,
+        task,
+        [read.as_fd(), write.as_fd(), write_errors.as_fd()],
+    )?;
+
     let mut command = Command::new(bwrap);
     command
         .arg("--args")
         .arg(arguments.as_raw_fd().to_string())
-        .args(bwrap::command(order)?)
+        .args(["--", bwrap::STARTER, "starter"])
         // A program inside can read both of `bwrap`, in `/proc/1`.
         .env_clear()
         .current_dir("/")
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
+        .stdin(theirs)
+        .stdout(Stdio::null())
+        .stderr(say);
 
     // Nothing is guarded but the moment, so a panic of another thread is no harm.
     let passing = PASSING.lock().unwrap_or_else(|broken| broken.into_inner());
     // Whoever started the service can have left files open for its children. The
     // service's own are marked from the beginning, and this does no harm to them.
     close_fds::set_fds_cloexec(3, &[]);
-    // Passed on from here until it is dropped. `bwrap` closes its own once it
-    // has read it.
-    fcntl_setfd(&arguments, FdFlags::empty()).map_err(|error| Error::Failed(error.into()))?;
+    // Passed on from here until they are dropped. `bwrap` closes its own once it
+    // has read them.
+    fcntl_setfd(&arguments, FdFlags::empty())?;
+    fcntl_setfd(&starter, FdFlags::empty())?;
     let child = command.spawn();
-    drop(arguments);
+    drop((arguments, starter));
     drop(passing);
 
-    let child = child.map_err(|error| match error.kind() {
-        io::ErrorKind::NotFound => Error::Missing,
-        _ => Error::Failed(error),
-    })?;
-    Ok(Sandbox { child })
-}
-
-/// A file without a name, in memory, to be read from its beginning.
-fn in_memory(content: &[u8]) -> io::Result<File> {
-    let mut file = File::from(memfd_create("arguments", MemfdFlags::CLOEXEC)?);
-    file.write_all(content)?;
-    file.rewind()?;
-    Ok(file)
+    Ok(Sandbox {
+        child: child?,
+        channel,
+        messages,
+        files: Some((input, output, errors)),
+    })
 }

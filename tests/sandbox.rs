@@ -1,7 +1,7 @@
 //! The sandbox against a hostile program: `tests/programs/hostile.c`.
 //!
 //! **A test that passes because its program never ran proves nothing.** So
-//! [`Tried`] exists only if the program said that it ran, and each try is made
+//! [`common::Tried`] exists only if the program said that it ran, and each try is made
 //! outside the sandbox too, where it has to work. Where it cannot work there
 //! either, the test says what stands in its place.
 
@@ -11,152 +11,14 @@ use std::io::Read;
 use std::net::TcpListener;
 use std::os::linux::net::SocketAddrExt;
 use std::os::unix::net::{SocketAddr, UnixListener};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::{Command, Stdio};
-use std::sync::OnceLock;
+use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use debug_sandbox_service::sandbox::{BWRAP, Error, Order, Sandbox, Spawner};
-use tempfile::TempDir;
-
-const PATIENCE: Duration = Duration::from_secs(20);
-
-/// What came of one try.
-#[derive(Debug)]
-struct Tried(String);
-
-impl Tried {
-    fn new(what: &str, output: &str) -> Tried {
-        let rest = output.strip_prefix(&format!("RAN {what}\n"));
-        Tried(
-            rest.unwrap_or_else(|| panic!("{what} did not run: {output:?}"))
-                .to_owned(),
-        )
-    }
-
-    /// What was found, if the try succeeded.
-    fn found(&self) -> Option<&str> {
-        self.0.strip_prefix("ok\n")
-    }
-
-    #[track_caller]
-    fn refused_with(&self, errors: &[&str]) {
-        let error = self.0.strip_prefix("error ").map(str::trim_end);
-        let error = error.unwrap_or_else(|| panic!("it was not refused: {:?}", self.0));
-        assert!(
-            errors.contains(&error),
-            "refused with {error}, not {errors:?}"
-        );
-    }
-}
-
-/// The hostile program, made once.
-fn hostile() -> &'static Path {
-    static PROGRAM: OnceLock<PathBuf> = OnceLock::new();
-    PROGRAM.get_or_init(|| {
-        let program = Path::new(env!("CARGO_TARGET_TMPDIR")).join("hostile");
-        let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/programs/hostile.c");
-        let status = Command::new("/usr/bin/cc")
-            .args(["-Wall", "-Wextra", "-Werror", "-o"])
-            .args([&program, &source])
-            .status()
-            .expect("cc starts");
-        assert!(status.success());
-        program
-    })
-}
-
-/// A build folder with the hostile program in it, and a service.
-struct Place {
-    spawner: Spawner,
-    work: TempDir,
-}
-
-impl Place {
-    /// `None` if this machine has no `bwrap` or `cc`.
-    fn new() -> Option<Place> {
-        common::program("bwrap")?;
-        common::program("cc")?;
-        let work = folder();
-        std::fs::copy(hostile(), work.path().join("hostile")).expect("a copy");
-        let spawner = Spawner::new(Path::new(BWRAP)).expect("a thread");
-        Some(Place { spawner, work })
-    }
-
-    fn order(&self, program: &str, arguments: &[&str]) -> Order {
-        Order {
-            work: self.work.path().to_owned(),
-            program: program.into(),
-            arguments: arguments.iter().map(Into::into).collect(),
-        }
-    }
-
-    fn start(&self, arguments: &[&str]) -> Sandbox {
-        let order = self.order("/work/hostile", arguments);
-        self.spawner.start(order).expect("a sandbox")
-    }
-
-    fn inside(&self, arguments: &[&str]) -> Tried {
-        Tried::new(arguments[0], &finish(&mut self.start(arguments)))
-    }
-}
-
-/// Not in the home, whose name could be read in the sandbox.
-fn folder() -> TempDir {
-    tempfile::Builder::new()
-        .prefix("sandbox-test-")
-        .tempdir_in("/var/tmp")
-        .expect("a folder")
-}
-
-fn outside(arguments: &[&str]) -> Tried {
-    let output = Command::new(hostile())
-        .args(arguments)
-        .output()
-        .expect("the program starts");
-    Tried::new(arguments[0], &String::from_utf8_lossy(&output.stdout))
-}
-
-/// Waits for the end, and gives all that was written.
-fn finish(sandbox: &mut Sandbox) -> String {
-    let (stdout, stderr) = sandbox.take_output().expect("the output");
-    let errors = thread::spawn(move || read(stderr));
-    let output = thread::spawn(move || read(stdout));
-    wait(sandbox);
-    let errors = errors.join().expect("the messages");
-    print!("{errors}");
-    output.join().expect("the output") + &errors
-}
-
-fn read(from: impl Read) -> String {
-    let mut bytes = Vec::new();
-    from.take(1_000_000).read_to_end(&mut bytes).expect("text");
-    String::from_utf8_lossy(&bytes).into_owned()
-}
-
-fn wait(sandbox: &mut Sandbox) {
-    let start = Instant::now();
-    while sandbox.ended().expect("the state").is_none() {
-        assert!(start.elapsed() < PATIENCE, "the sandbox does not end");
-        thread::sleep(Duration::from_millis(5));
-    }
-}
-
-fn is_over_soon(sandbox: &mut Sandbox) -> bool {
-    let start = Instant::now();
-    while start.elapsed() < Duration::from_secs(5) {
-        if sandbox.ended().expect("the state").is_some() {
-            return true;
-        }
-        thread::sleep(Duration::from_millis(5));
-    }
-    false
-}
-
-fn text(path: &Path) -> &str {
-    path.to_str().expect("a path in UTF-8")
-}
+use common::{Place, Tried, folder, hostile, outside, spawner_with, text};
+use debug_sandbox_service::sandbox::{BWRAP, Ended, Error};
 
 #[test]
 fn files_of_the_user_are_not_there() {
@@ -225,7 +87,7 @@ fn nothing_else_is_there() {
         names.sort();
         names.join(" ")
     };
-    assert_eq!(list("/"), "bin dev etc lib lib64 proc tmp usr work");
+    assert_eq!(list("/"), "bin dev etc lib lib64 proc starter tmp usr work");
     assert_eq!(list("/etc"), "alternatives");
     assert_eq!(list("/work"), "hostile");
     assert_eq!(list("/tmp"), "");
@@ -351,7 +213,7 @@ fn other_processes_cannot_be_seen_or_reached() {
     let all = place.inside(&["list", "/proc"]);
     let all = all.found().expect("a list").lines();
     let numbers: Vec<_> = all.filter(|name| name.parse::<u32>().is_ok()).collect();
-    assert_eq!(numbers, ["1", "2"], "bwrap and the program");
+    assert_eq!(numbers, ["1", "2", "3"], "bwrap, the starter, the program");
 
     let key = format!("{}", 0x5a00_0000 + std::process::id());
     assert!(outside(&["memory-make", &key]).found().is_some());
@@ -384,7 +246,7 @@ fn nothing_names_the_user_or_the_machine() {
         let search = ["search", backwards.as_str()];
         assert!(outside(&search).0.contains("found in /proc/"), "{search:?}");
         let inside = place.inside(&search);
-        assert_eq!(inside.0, "looked at 2 processes\n");
+        assert_eq!(inside.0, "looked at 3 processes\n");
     }
     // That a search inside finds what is there: the first process is `bwrap`.
     let inside = place.inside(&["search", "sgra--"]);
@@ -394,18 +256,14 @@ fn nothing_names_the_user_or_the_machine() {
 #[test]
 fn the_environment_has_only_the_path() {
     let Some(place) = Place::new() else { return };
-    let order = place.order("/usr/bin/env", &[]);
-    let output = finish(&mut place.spawner.start(order).expect("a sandbox"));
-    let mut lines: Vec<_> = output.lines().collect();
-    lines.sort_unstable();
-    // `bwrap` sets PWD itself. The starter will take it away.
-    assert_eq!(lines, ["PATH=/usr/bin", "PWD=/tmp"]);
+    let outcome = place.run_program("/usr/bin/env", &[]);
+    assert_eq!(outcome.output, b"PATH=/usr/bin\n");
 }
 
 fn only_the_three_files(tried: &Tried) {
     let files: Vec<_> = tried.found().expect("a list").lines().collect();
     assert_eq!(files.len(), 3, "{files:?}");
-    assert_eq!(files[0], "0 /dev/null");
+    assert!(files[0].starts_with("0 pipe:"), "{files:?}");
     assert!(files[1].starts_with("1 pipe:"), "{files:?}");
     assert!(files[2].starts_with("2 pipe:"), "{files:?}");
 }
@@ -447,6 +305,7 @@ fn no_open_file_of_the_service_gets_in() {
         let (_, target) = line.split_once(' ').expect("a number and a target");
         let known = target == "/dev/null"
             || target.starts_with("pipe:")
+            || target.starts_with("socket:")
             || target == "anon_inode:[eventfd]";
         assert!(known, "{line}");
     }
@@ -484,9 +343,9 @@ fn a_c_program_is_built_and_runs() {
     let source = "#include <stdio.h>\nint main(void) { puts(\"built inside\"); }\n";
     std::fs::write(place.work.path().join("a.c"), source).expect("a file");
     let script = "cc -o /tmp/a /work/a.c && /tmp/a";
-    let order = place.order("/bin/sh", &["-c", script]);
-    let output = finish(&mut place.spawner.start(order).expect("a sandbox"));
-    assert_eq!(output, "built inside\n");
+    let outcome = place.run_program("/bin/sh", &["-c", script]);
+    assert_eq!(outcome.output, b"built inside\n");
+    assert_eq!(outcome.ended, Ended::Exit(0));
 }
 
 #[test]
@@ -496,13 +355,16 @@ fn without_a_sandbox_nothing_starts() {
     // This path is the same inside and outside, so a program that was started
     // without a sandbox would leave the file.
     let mut order = place.order(text(hostile()), &["create", text(&mark)]);
-    let missing = Spawner::new(Path::new("/nonexistent/bwrap")).expect("a thread");
+    let missing = spawner_with(Path::new("/nonexistent/bwrap"));
     assert!(matches!(missing.start(order.clone()), Err(Error::Missing)));
 
     // `bwrap` is there and refuses: the folder is missing.
     order.work = place.work.path().join("missing");
-    let output = finish(&mut place.spawner.start(order).expect("bwrap starts"));
-    assert!(output.starts_with("bwrap: "), "{output}");
+    let sandbox = place.spawner.start(order).expect("bwrap starts");
+    match sandbox.run(b"", Duration::from_secs(20)) {
+        Err(Error::Refused(message)) => assert!(message.starts_with("bwrap: "), "{message}"),
+        other => panic!("{other:?}"),
+    }
 
     assert!(!mark.exists());
     assert!(outside(&["create", text(&mark)]).found().is_some());
@@ -512,11 +374,12 @@ fn without_a_sandbox_nothing_starts() {
 #[test]
 fn a_thread_that_ends_does_not_end_a_sandbox() {
     let Some(place) = Place::new() else { return };
-    let mut sandbox = thread::scope(|scope| {
+    let sandbox = thread::scope(|scope| {
         let thread = scope.spawn(|| place.start(&["later"]));
         thread.join().expect("a sandbox")
     });
-    assert_eq!(Tried::new("later", &finish(&mut sandbox)).0, "later\n");
+    let outcome = sandbox.run(b"", Duration::from_secs(20)).expect("a result");
+    assert_eq!(Tried::new("later", &outcome.output).0, "later\n");
 
     // The danger is real: started by the thread itself, it is killed. The
     // thread waits until the program runs, as `bwrap` begins to follow it only
@@ -549,7 +412,7 @@ fn the_end_ends_all_that_runs_inside() {
     for by_service in [false, true] {
         let Some(place) = Place::new() else { return };
         let mut sandbox = place.start(&["linger"]);
-        let (mut stdout, _stderr) = sandbox.take_output().expect("the output");
+        let (_input, mut stdout, _errors) = sandbox.take_files().expect("the files");
         let mut output = String::new();
         while output.matches("is here").count() < 2 {
             let mut more = [0; 200];
@@ -557,17 +420,22 @@ fn the_end_ends_all_that_runs_inside() {
             assert_ne!(size, 0, "it ended by itself: {output}");
             output += &String::from_utf8_lossy(&more[..size]);
         }
-        assert!(sandbox.ended().expect("the state").is_none());
 
-        let start = Instant::now();
+        let (say, hear) = mpsc::channel();
+        thread::spawn(move || {
+            let mut rest = Vec::new();
+            stdout.read_to_end(&mut rest).expect("the rest");
+            say.send(rest).expect("the test waits");
+        });
+        thread::sleep(Duration::from_millis(300));
+        assert!(hear.try_recv().is_err(), "it ended by itself");
         if by_service {
             drop(place);
-            assert!(is_over_soon(&mut sandbox));
         } else {
             sandbox.end().expect("an end");
         }
         // The end of the output: no process has it open any more.
-        assert_eq!(read(stdout), "");
-        assert!(start.elapsed() < Duration::from_secs(10));
+        let rest = hear.recv_timeout(Duration::from_secs(5)).expect("the end");
+        assert_eq!(rest, b"");
     }
 }
