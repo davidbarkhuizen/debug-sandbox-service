@@ -18,6 +18,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/mman.h>
 #include <sys/mount.h>
 #include <sys/ptrace.h>
 #include <sys/resource.h>
@@ -255,6 +256,92 @@ static int show(char **args) {
     return 0;
 }
 
+/* Starts a child that goes on after this program has ended, and waits until it
+ * has begun. */
+static int child_at_work(void) {
+    int ends[2];
+    char byte;
+    if (pipe(ends)) return -1;
+    pid_t child = fork();
+    if (child == 0) {
+        setsid();
+        return ends[1];
+    }
+    close(ends[1]);
+    if (read(ends[0], &byte, 1) == 1) printf("the child is at work\n");
+    fflush(stdout);
+    _exit(0);
+}
+
+/* Leaves something in the place of a file that somebody wants to read. */
+static int make(const char *kind, const char *path, const char *more) {
+    if (!strcmp(kind, "link")) return say(symlink(more, path));
+    if (!strcmp(kind, "pipe")) return say(mkfifo(path, 0600));
+    if (!strcmp(kind, "folder")) return say(mkdir(path, 0700));
+    if (!strcmp(kind, "device")) return say(mknod(path, S_IFCHR | 0600, 0x103));
+    if (!strcmp(kind, "socket")) {
+        struct sockaddr_un at = {.sun_family = AF_UNIX};
+        strncpy(at.sun_path, path, sizeof at.sun_path - 1);
+        return say(bind(socket(AF_UNIX, SOCK_STREAM, 0), (void *)&at, sizeof at));
+    }
+    if (!strcmp(kind, "hard-link")) return say(link(more, path));
+    int file = open(path, O_CREAT | O_RDWR, 0600);
+    if (file < 0) return say(1);
+    /* Only zeros, and no memory behind them. */
+    if (!strcmp(kind, "sparse")) return say(ftruncate(file, atol(more)));
+    if (!strcmp(kind, "text")) return say(write(file, more, strlen(more)) < 0);
+    if (!strcmp(kind, "closed")) return say(fchmod(file, 0));
+    if (!strcmp(kind, "growing")) {
+        static char text[4096];
+        memset(text, 'x', sizeof text);
+        int begun = child_at_work();
+        for (;;)
+            if (write(file, text, sizeof text) > 0 && begun >= 0) {
+                if (lseek(file, 0, SEEK_CUR) > 1000000) write(begun, "", 1), begun = -1;
+            }
+    }
+    /* Writes the number of the round into each page, again and again. */
+    if (!strcmp(kind, "changing")) {
+        long size = atol(more);
+        if (ftruncate(file, size)) return say(1);
+        volatile char *all = mmap(0, size, PROT_READ | PROT_WRITE, MAP_SHARED, file, 0);
+        int begun = child_at_work();
+        for (unsigned char round = 1;; round++) {
+            for (long at = 0; at < size; at += 4096) all[at] = round;
+            if (round == 2 && begun >= 0) write(begun, "", 1), begun = -1;
+        }
+    }
+    /* A file and a link, in the place of each other, again and again. */
+    if (!strcmp(kind, "exchanged")) {
+        char other[300];
+        snprintf(other, sizeof other, "%s.other", path);
+        if (write(file, "good", 4) != 4 || symlink(more, other)) return say(1);
+        int begun = child_at_work();
+        for (int round = 0;; round++) {
+            renameat2(AT_FDCWD, path, AT_FDCWD, other, RENAME_EXCHANGE);
+            if (round == 100) write(begun, "", 1);
+        }
+    }
+    return 2;
+}
+
+/* As many files of 1 MB as there is room for. */
+static int flood(const char *folder) {
+    static char text[1000000];
+    char path[300];
+    int count = 0;
+    for (; count < 1000; count++) {
+        snprintf(path, sizeof path, "%s/%d", folder, count);
+        int file = open(path, O_CREAT | O_WRONLY, 0600);
+        if (file < 0) break;
+        /* The last one can fit in part. Writing on then says why. */
+        if (write(file, text, sizeof text) != sizeof text && write(file, text, 4096) < 0) break;
+        close(file);
+    }
+    printf("%d %s\n", count, strerrorname_np(errno));
+    return 0;
+}
+
 /* A child in a session of its own that ignores all signals it can, and keeps
  * the output open. */
 static int linger(void) {
@@ -313,6 +400,9 @@ int main(int count, char **args) {
     if (!strcmp(what, "copy")) return copy_input();
     if (!strcmp(what, "show")) return show(args + 2);
     if (!strcmp(what, "sleep")) return sleep(60), 0;
+    if (!strcmp(what, "make")) return make(a, b, count > 4 ? args[4] : "");
+    if (!strcmp(what, "make-and-fail")) return make(a, b, "text"), 3;
+    if (!strcmp(what, "flood")) return flood(a);
     printf("unknown\n");
     return 2;
 }

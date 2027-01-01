@@ -19,7 +19,7 @@ use std::time::{Duration, Instant};
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use rustix::fs::{OFlags, fcntl_setfl};
 
-pub use channel::Reason;
+pub use channel::{LARGEST, NoFile, Reason};
 use channel::{Received, Report, receive_report};
 pub use spawn::Spawner;
 
@@ -44,6 +44,19 @@ pub struct Order {
     pub arguments: Vec<OsString>,
     /// The program gets these and `PATH`, and nothing else.
     pub environment: Vec<(OsString, OsString)>,
+    /// For a program that builds.
+    pub build: Option<Build>,
+}
+
+/// What a program that builds has besides.
+#[derive(Debug, Clone)]
+pub struct Build {
+    /// The folder that it sees as `/src`, read only. For its path, the same
+    /// holds as for that of `work`.
+    pub source: PathBuf,
+    /// The name of the file in `/out` that is wanted, by the rule of
+    /// [`crate::files::is_name`]. It comes only if the program ends with 0.
+    pub output: OsString,
 }
 
 /// Why there is no result.
@@ -95,9 +108,26 @@ pub struct Outcome {
     /// At most [`KEPT`] bytes, from the beginning.
     pub output: Vec<u8>,
     pub errors: Vec<u8>,
+    /// What was built. `None` if nothing was wanted, or if the program did not
+    /// end with 0.
+    pub file: Option<Result<Vec<u8>, NoFile>>,
     /// Whether some of the output or errors was left out.
     pub cut: bool,
     pub duration: Duration,
+}
+
+impl Outcome {
+    /// The starter said something that is not so.
+    fn lost(pipes: Pipes<'_>, duration: Duration) -> Outcome {
+        Outcome {
+            ended: Ended::StarterLost,
+            output: pipes.output.kept,
+            errors: pipes.errors.kept,
+            file: None,
+            cut: pipes.output.cut || pipes.errors.cut,
+            duration,
+        }
+    }
 }
 
 /// The service's ends of a program's input, output and errors.
@@ -112,6 +142,9 @@ pub struct Sandbox {
     /// What `bwrap` and the starter say. A program can write there too.
     messages: PipeReader,
     files: Option<Files>,
+    wants_file: bool,
+    /// Only the starter writes here.
+    file: PipeReader,
 }
 
 impl Sandbox {
@@ -120,7 +153,9 @@ impl Sandbox {
     pub fn run(mut self, input: &[u8], time: Duration) -> Result<Outcome, Error> {
         let start = Instant::now();
         let files = self.take_files().ok_or(Error::Invalid)?;
-        let mut pipes = Pipes::new(files, input).map_err(Error::Failed)?;
+        let file = self.file.try_clone().map_err(Error::Failed)?;
+        let mut pipes = Pipes::new(files, file, input).map_err(Error::Failed)?;
+        let mut file = None;
         let mut here = false;
         let (ended, duration) = loop {
             let Some(left) = time.checked_sub(start.elapsed()) else {
@@ -144,6 +179,12 @@ impl Sandbox {
                 Received::Report(Report::NotStarted(reason)) if here => {
                     break (Ended::NotStarted(reason), Some(Duration::ZERO));
                 }
+                Received::Report(Report::File(size)) if here && file.is_none() => {
+                    file = Some(Ok(size));
+                }
+                Received::Report(Report::NoFile(reason)) if here && file.is_none() => {
+                    file = Some(Err(reason));
+                }
                 _ if here => break (Ended::StarterLost, None),
                 _ => return Err(Error::Refused(self.message())),
             }
@@ -159,7 +200,21 @@ impl Sandbox {
         {
             pipes.wait(None, left).map_err(Error::Failed)?;
         }
+        let file = match file {
+            Some(Ok(size)) if pipes.file.cut || pipes.file.kept.len() != size as usize => {
+                return Ok(Outcome::lost(pipes, duration));
+            }
+            Some(Ok(_)) => Some(Ok(std::mem::take(&mut pipes.file.kept))),
+            Some(Err(reason)) => Some(Err(reason)),
+            None if self.wants_file && ended == Ended::Exit(0) => {
+                return Ok(Outcome::lost(pipes, duration));
+            }
+            None => None,
+        };
+        // A file counts only beside the end that it belongs to.
+        let file = file.filter(|_| ended == Ended::Exit(0));
         Ok(Outcome {
+            file,
             ended,
             output: pipes.output.kept,
             errors: pipes.errors.kept,
@@ -208,29 +263,37 @@ struct Pipes<'a> {
     input: Option<(File, &'a [u8])>,
     output: Kept,
     errors: Kept,
+    file: Kept,
 }
 
 impl<'a> Pipes<'a> {
-    fn new((to, output, errors): Files, input: &'a [u8]) -> io::Result<Pipes<'a>> {
+    fn new(
+        (to, output, errors): Files,
+        file: PipeReader,
+        input: &'a [u8],
+    ) -> io::Result<Pipes<'a>> {
         Ok(Pipes {
             input: Some((without_waiting(to.into())?, input)),
-            output: Kept::new(without_waiting(output.into())?),
-            errors: Kept::new(without_waiting(errors.into())?),
+            output: Kept::new(without_waiting(output.into())?, KEPT),
+            errors: Kept::new(without_waiting(errors.into())?, KEPT),
+            file: Kept::new(without_waiting(file.into())?, LARGEST as usize),
         })
     }
 
     fn are_over(&self) -> bool {
-        self.output.from.is_none() && self.errors.from.is_none()
+        [&self.output, &self.errors, &self.file]
+            .iter()
+            .all(|kept| kept.from.is_none())
     }
 
     /// Waits until something can be done, and does it. Says whether there is
     /// something on the channel.
     fn wait(&mut self, channel: Option<&OwnedFd>, time: Duration) -> io::Result<bool> {
-        let mut files = Vec::with_capacity(4);
+        let mut files = Vec::with_capacity(5);
         if let Some(channel) = channel {
             files.push(PollFd::new(channel, PollFlags::IN));
         }
-        for kept in [&self.output, &self.errors] {
+        for kept in [&self.output, &self.errors, &self.file] {
             if let Some(from) = &kept.from {
                 files.push(PollFd::new(from, PollFlags::IN));
             }
@@ -249,6 +312,7 @@ impl<'a> Pipes<'a> {
         // None of these waits, so it does no harm to try all.
         self.output.read();
         self.errors.read();
+        self.file.read();
         self.write();
         Ok(reported)
     }
@@ -273,14 +337,16 @@ struct Kept {
     /// `None` once it is over.
     from: Option<File>,
     kept: Vec<u8>,
+    most: usize,
     cut: bool,
 }
 
 impl Kept {
-    fn new(from: File) -> Kept {
+    fn new(from: File, most: usize) -> Kept {
         Kept {
             from: Some(from),
             kept: Vec::new(),
+            most,
             cut: false,
         }
     }
@@ -293,7 +359,7 @@ impl Kept {
         match from.read(&mut bytes) {
             Ok(0) => self.from = None,
             Ok(size) => {
-                let room = (KEPT - self.kept.len()).min(size);
+                let room = (self.most - self.kept.len()).min(size);
                 self.kept.extend_from_slice(&bytes[..room]);
                 self.cut |= room < size;
             }

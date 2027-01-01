@@ -18,6 +18,8 @@ use std::thread::{self, JoinHandle};
 
 use rustix::io::{FdFlags, fcntl_setfd};
 
+use crate::files::is_name;
+
 use super::channel::{self, Task, in_memory, send_task};
 use super::{Error, Order, Sandbox, bwrap};
 
@@ -93,16 +95,23 @@ fn start(bwrap: &Path, starter: &File, order: &Order) -> Result<Sandbox, Error> 
     let starter = starter.map_err(Error::Failed)?;
     let arguments = bwrap::arguments(order, starter.as_raw_fd())?;
     let arguments = in_memory("arguments", &arguments).map_err(Error::Failed)?;
-    launch(bwrap, starter, arguments, &task).map_err(|error| match error.kind() {
-        io::ErrorKind::NotFound => Error::Missing,
-        _ => Error::Failed(error),
+    launch(bwrap, starter, arguments, &task, order.build.is_some()).map_err(|error| {
+        match error.kind() {
+            io::ErrorKind::NotFound => Error::Missing,
+            _ => Error::Failed(error),
+        }
     })
 }
 
 /// What the starter gets, as bytes.
 fn task(order: &Order) -> Result<Vec<u8>, Error> {
-    let is_name = |name: &OsStr| !name.is_empty() && !name.as_bytes().contains(&b'=');
-    if !order.environment.iter().all(|(name, _)| is_name(name)) {
+    let is_variable = |name: &OsStr| !name.is_empty() && !name.as_bytes().contains(&b'=');
+    if !order.environment.iter().all(|(name, _)| is_variable(name)) {
+        return Err(Error::Invalid);
+    }
+    if let Some(build) = &order.build
+        && !build.output.to_str().is_some_and(is_name)
+    {
         return Err(Error::Invalid);
     }
     // One of the order takes the place of this one.
@@ -112,21 +121,34 @@ fn task(order: &Order) -> Result<Vec<u8>, Error> {
         program: order.program.clone(),
         arguments: order.arguments.clone(),
         environment,
+        output: order.build.as_ref().map(|build| build.output.clone()),
     };
     task.to_bytes().ok_or(Error::Invalid)
 }
 
-fn launch(bwrap: &Path, starter: File, arguments: File, task: &[u8]) -> io::Result<Sandbox> {
+fn launch(
+    bwrap: &Path,
+    starter: File,
+    arguments: File,
+    task: &[u8],
+    wants_file: bool,
+) -> io::Result<Sandbox> {
     let (channel, theirs) = channel::pair()?;
     let (messages, say) = io::pipe()?;
     let (read, input) = io::pipe()?;
     let (output, write) = io::pipe()?;
     let (errors, write_errors) = io::pipe()?;
+    let (file, write_file) = io::pipe()?;
     // It waits in the socket until the starter takes it.
     send_task(
         &channel,
         task,
-        [read.as_fd(), write.as_fd(), write_errors.as_fd()],
+        [
+            read.as_fd(),
+            write.as_fd(),
+            write_errors.as_fd(),
+            write_file.as_fd(),
+        ],
     )?;
 
     let mut command = Command::new(bwrap);
@@ -159,5 +181,7 @@ fn launch(bwrap: &Path, starter: File, arguments: File, task: &[u8]) -> io::Resu
         channel,
         messages,
         files: Some((input, output, errors)),
+        wants_file,
+        file,
     })
 }

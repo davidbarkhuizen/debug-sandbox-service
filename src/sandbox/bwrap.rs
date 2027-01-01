@@ -36,6 +36,16 @@ pub fn arguments(order: &Order, starter: RawFd) -> Result<Vec<u8>, Error> {
     list.add([OsStr::new("--ro-bind"), order.work.as_os_str()])?;
     list.add(["/work"])?;
     list.add(["--size", WRITABLE, "--tmpfs", "/tmp"])?;
+    if let Some(build) = &order.build {
+        if !build.source.is_absolute() {
+            return Err(Error::Invalid);
+        }
+        list.add([OsStr::new("--ro-bind"), build.source.as_os_str()])?;
+        list.add(["/src"])?;
+        // In memory and with a size: a limit for one file does not limit how
+        // many there are.
+        list.add(["--size", WRITABLE, "--tmpfs", "/out"])?;
+    }
 
     list.add(["--proc", "/proc"])?;
     // The names of the keys that the account has in the kernel.
@@ -90,6 +100,7 @@ mod tests {
             program: "/work/seven".into(),
             arguments: Vec::new(),
             environment: Vec::new(),
+            build: None,
         };
         arguments(&order, 5)
     }
