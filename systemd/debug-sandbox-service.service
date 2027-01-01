@@ -1,0 +1,69 @@
+# The unit of the system, for a machine of its own: docs/units.md.
+# It goes to /etc/systemd/system, with its socket. It needs the accounts and the firewall that
+# setup/setup.sh makes.
+[Unit]
+Description=Builds, runs and debugs programs in a sandbox
+Documentation=https://github.com/davidbarkhuizen/debug-sandbox-service
+# Without the firewall, it does not run. If that is stopped, this is too.
+Requires=debug-sandbox-firewall.service debug-sandbox-service.socket
+After=debug-sandbox-firewall.service debug-sandbox-service.socket
+
+[Service]
+Type=exec
+ExecStart=/usr/local/bin/debug-sandbox-service serve
+User=debug-sandbox
+Group=debug-sandbox
+UMask=0077
+# The port, which systemd opened. The service itself could not: it has no network.
+StandardInput=socket
+StandardOutput=journal
+StandardError=journal
+Restart=on-failure
+RestartSec=1
+
+# Control groups. Without these, the service does not start anything.
+Delegate=cpu memory pids
+DelegateSubgroup=service
+TasksMax=1000
+# A program that is ended for its memory is no reason to stop the service.
+OOMPolicy=continue
+
+# SIGTERM goes to the service alone, which ends its sandboxes. What is left after
+# that is killed.
+KillMode=mixed
+TimeoutStopSec=15
+
+# Its files. They are on a disk, as in memory they would count for the service.
+CacheDirectory=debug-sandbox-service
+CacheDirectoryMode=0700
+
+# What follows is for a program that got out of its sandbox.
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+PrivateIPC=yes
+# No socket of the system is there: name service, D-Bus, containers. They would
+# do for it what the firewall refuses.
+TemporaryFileSystem=/run:ro
+# No network, beside the firewall. This also closes sockets of the system that have
+# no file, which neither the firewall nor the line above does.
+PrivateNetwork=yes
+# AF_NETLINK is for bwrap, which makes a network without a way out.
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+
+# Not set, and why:
+# - ProtectProc, ProcSubset, ProtectKernelTunables, ProtectKernelLogs: bwrap could
+#   not mount /proc any more
+# - ProtectControlGroups: the service makes groups
+# - RestrictNamespaces, ProtectHostname: bwrap makes namespaces and sets a name
+# - RestrictSUIDSGID: it refuses openat2, by which the service opens its files. With
+#   NoNewPrivileges, such files give nothing anyway
+# - LockPersonality: GDB turns off random addresses with it
+# - MemoryDenyWriteExecute, SystemCallArchitectures: they would hold for the
+#   programs in the sandbox too, and hide why one failed
+
+[Install]
+WantedBy=multi-user.target

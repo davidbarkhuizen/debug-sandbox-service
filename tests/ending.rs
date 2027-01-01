@@ -197,8 +197,19 @@ fn a_service_that_is_told_to_end_leaves_nothing() {
 #[test]
 fn serve_runs_until_it_is_told_to_end() {
     let Some(_alone) = alone() else { return };
+    let own = own_folder();
+    for folder in [None, Some(own.path())] {
+        serve_in(folder);
+    }
+}
+
+fn serve_in(folder: Option<&Path>) {
+    let parent = folder.unwrap_or(Path::new("/var/tmp"));
+    let prefix = format!("{}/debug-sandbox-service-", text(parent));
     let mut service = Command::new(STARTER)
         .arg("serve")
+        .env_remove("CACHE_DIRECTORY")
+        .envs(folder.map(|folder| ("CACHE_DIRECTORY", folder)))
         .spawn()
         .expect("it starts");
     // This group is made last but for the folder.
@@ -215,7 +226,7 @@ fn serve_runs_until_it_is_told_to_end() {
     let homes: BTreeSet<_> = open
         .flatten()
         .filter_map(|file| fs::read_link(file.path()).ok())
-        .filter(|path| text(path).starts_with("/var/tmp/debug-sandbox-service-"))
+        .filter(|path| text(path).starts_with(&prefix))
         .collect();
     assert_eq!(homes.len(), 1, "its folder");
 

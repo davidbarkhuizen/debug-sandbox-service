@@ -338,6 +338,8 @@ This is the task of the one who sets it up. The documentation of the service des
 
 **On a machine of its own,** it is a unit of the system with an account of its own. It writes the same content to `/run/debug-sandbox-service/service.json`, mode 0640, with the group `sandbox-client`. A process can give a file only to a group that it is in [T], so the unit has `SupplementaryGroups=sandbox-client`. Besides the service, only the account of that name has that group.
 
+**There, the service has no network of its own** (`PrivateNetwork=yes`). The firewall sees only packets, and an empty `/run` closes only sockets with a file. But some sockets of the system have none, and three could be reached from the account of the service [T]. So systemd opens port 7391, by a unit for the socket, and passes it to the service as its standard input. That works without `unsafe`. As a unit of a user, the service opens the port itself. [The units](units.md) are described in a document of their own.
+
 **From another machine,** see below. The client then has the same file in the same place as for a local service, so it need not know where the service is.
 
 **The secret gives all that the service can do.** It does not separate its clients from each other, except that the names of contexts cannot be guessed. It is not made for the open internet.
