@@ -394,8 +394,10 @@ Decided by the owner: from the beginning, and in place of TLS in the service.
 
 ```
 ssh-keygen -s user_ca -I laptop -n sandbox-client -V +52w -O clear -O permit-port-forwarding client.pub
-ssh-keygen -s host_ca -h -I sandbox-host -n NAME-OF-THE-MACHINE ssh_host_ed25519_key.pub
+ssh-keygen -s host_ca -h -I sandbox-host -n sandbox-host ssh_host_ed25519_key.pub
 ```
+
+The name behind the last `-n` is the one by which the client knows the machine. [The guide](ssh.md) has all steps.
 
 **An account only for this,** `sandbox-client`, with `/bin/sh`, without a password, and with no folder that it can write to. It needs the shell, as the SSH server runs `ForceCommand` by it: with `nologin`, that is refused [T]. `ForceCommand` keeps it from any other command. A certificate cannot say which port may be reached, so the SSH server does:
 
@@ -419,7 +421,7 @@ Match User sandbox-client
     ForceCommand /usr/local/bin/debug-sandbox-service access
 ```
 
-With OpenSSH 10.2, a connection with such a certificate and configuration worked. `tests/logins.rs` takes these lines from here, and tries who is let in and what they can do. In CI they are a file in `/etc/ssh/sshd_config.d` [T]. `TrustedUserCAKeys` counts for the whole server, so the file of principals keeps these certificates to this account. `RevokedKeys` must exist, or nobody can log in with a key [T].
+With OpenSSH 10.2, a connection with such a certificate and configuration worked. `tests/logins.rs` takes these lines from here, and tries who is let in and what they can do. In CI they are a file in `/etc/ssh/sshd_config.d` [T]. `TrustedUserCAKeys` counts for the whole server, so the file of principals keeps these certificates to this account. The file of `RevokedKeys` must exist, or nobody can log in with a key, and `sshd -t` does not notice that it is missing [T].
 
 **The two lines with `ClientAlive` are needed.** Without them, the SSH server did not notice a client that was silent, and its `access` went on [T, for 20 seconds]. With them, the server ends such a connection, here after about a minute.
 

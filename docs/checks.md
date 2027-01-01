@@ -12,3 +12,4 @@ What CI cannot show, and what nobody has tried yet. A row goes when it was tried
 | 6 | Why `a_crash_starts_no_handler` failed once in CI | It has not come back. If it does: its message, and the journal | CI |
 | 7 | The unit that connects gets at a key with a passphrase, after the computer was started | `systemctl --user status 'debug-sandbox-connect@*'` before and after `ssh-add`. With the agent of GNOME, whether a window asks for the passphrase, and whether that comes back | The client's own computer |
 | 8 | `connect` after the client has slept | Let it sleep for some minutes. The file for clients has to be right within a minute | The same, and the machine |
+| 9 | A certificate is renewed, and a client is revoked, on the machine | [As the guide says](ssh.md#later). A new certificate has to count at the next connection, and a revoked key must not get in | The same, and the authorities |

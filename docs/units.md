@@ -12,7 +12,14 @@ What was not tried yet is in [docs/checks.md](checks.md).
 
 ## On a machine of its own
 
-After `setup/setup.sh`. The program is built on another computer with the same system, and copied:
+After [`setup/setup.sh`](setup.md). The program is built on another computer with the same system and [Rust](https://rustup.rs), so that the machine needs none of that. There, in the folder of this repository:
+
+```
+cargo build --release --locked
+scp target/release/debug-sandbox-service me@192.168.1.20:debug-sandbox-service/
+```
+
+That puts it into the folder of this repository on the machine, which has to be at the same version. Then there, in that folder:
 
 ```
 sudo install -m 755 debug-sandbox-service /usr/local/bin/
@@ -24,6 +31,7 @@ sudo systemctl enable --now debug-sandbox-service.socket debug-sandbox-service.s
 - **See what it does:** `systemctl status debug-sandbox-service`, and `journalctl -u debug-sandbox-service`
 - **Stop it:** `sudo systemctl stop debug-sandbox-service.socket debug-sandbox-service.service`. If only the service is stopped, the next connection starts it again
 - **The address and the secret for clients** are in `/run/debug-sandbox-service/service.json`. Only the group `sandbox-client` can read it. The secret is new at each start
+- **After a new version,** run `setup/setup.sh` again, install the new files in the same way, and then `sudo systemctl daemon-reload && sudo systemctl restart debug-sandbox-service`. Clients get the new secret by themselves. Put the same version on each client
 - **Without the firewall, it does not run.** If `debug-sandbox-firewall.service` is stopped, the service stops too
 
 ### What the unit closes
@@ -57,7 +65,7 @@ Clients such as yoke find it by `$XDG_RUNTIME_DIR/tool-servers/debug-sandbox-ser
 
 ## From another computer
 
-The unit runs `debug-sandbox-service connect NAME`. Clients such as yoke then find the service as if it ran here. [The specification](spec.md#from-another-machine-ssh-with-certificates) says how it works, and what the SSH server needs.
+The unit runs `debug-sandbox-service connect NAME`. Clients such as yoke then find the service as if it ran here. **[Connecting another computer](ssh.md) has all steps,** with the keys, the certificates and the SSH server of the machine. This is the part for the client.
 
 `ssh` has to know the machine, the key and the authority. In `~/.ssh/config`:
 
