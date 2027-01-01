@@ -6,11 +6,10 @@ mod common;
 use std::io::Read;
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::UnixDatagram;
-use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-use common::{PATIENCE, Place, Tried, hostile, outside, text};
+use common::{PATIENCE, Place, Tried, hostile, outside};
 use debug_sandbox_service::sandbox::{Ended, Error, KEPT, Outcome, Reason};
 
 const SIGKILL: &str = "9";
@@ -332,11 +331,11 @@ fn a_second_starter_does_nothing() {
     assert!(outcome.output.is_empty());
 }
 
-/// Only where systemd keeps what crashed, as in CI: its folder shows whether the
-/// kernel started a handler.
+/// Only in CI, where systemd-coredump is the handler: the journal says each time
+/// that it ran. The folder of what it kept would prove nothing, as it also runs
+/// and keeps nothing.
 #[test]
 fn a_crash_starts_no_handler() {
-    let folder = Path::new("/var/lib/systemd/coredump");
     let handler = std::fs::read_to_string("/proc/sys/kernel/core_pattern").expect("a pattern");
     if std::env::var_os("CI").is_none() || !handler.contains("systemd-coredump") {
         println!("SKIPPED: this needs CI, and there systemd-coredump. Here: {handler}");
@@ -344,11 +343,12 @@ fn a_crash_starts_no_handler() {
     }
     let Some(place) = Place::new() else { return };
     let was_handled = |name: &str| {
-        let start = format!("core.{name}.");
-        let files = std::fs::read_dir(folder).expect("the folder");
-        files
-            .map(|file| file.expect("a file").file_name())
-            .any(|file| file.to_string_lossy().starts_with(&start))
+        let journal = Command::new("/usr/bin/sudo")
+            .args(["-n", "journalctl", "-t", "systemd-coredump", "-o", "cat"])
+            .output()
+            .expect("the journal");
+        assert!(journal.status.success(), "{journal:?}");
+        String::from_utf8_lossy(&journal.stdout).contains(&format!("({name})"))
     };
     let copy = |name: &str| {
         let path = place.work.path().join(name);
@@ -367,19 +367,15 @@ fn a_crash_starts_no_handler() {
     assert_eq!(outcome.ended, Ended::Signal(11));
 
     // Outside, the handler does start.
-    let status = Command::new(text(&copy("crash-outside")))
-        .arg("crash")
-        .status();
+    let path = copy("crash-outside");
+    let status = Command::new(path).arg("crash").status();
     assert!(!status.expect("it starts").success());
     let start = Instant::now();
     while !was_handled("crash-outside") {
-        assert!(
-            start.elapsed() < Duration::from_secs(30),
-            "no handler at all"
-        );
-        std::thread::sleep(Duration::from_millis(100));
+        assert!(start.elapsed() < Duration::from_secs(30), "no handler");
+        std::thread::sleep(Duration::from_millis(200));
     }
-    std::thread::sleep(Duration::from_secs(1));
+    std::thread::sleep(Duration::from_secs(2));
     println!(
         "handler after a program set its own limit: {}",
         was_handled("crash-loudly")
