@@ -26,6 +26,40 @@ pub fn program(name: &str) -> Option<PathBuf> {
     None
 }
 
+/// Tries of the hostile program that take all they can get of memory,
+/// processes, processors or room.
+const FLOODS: [&str; 10] = [
+    "bomb",
+    "children",
+    "eat",
+    "eat-together",
+    "flood",
+    "grow",
+    "noise",
+    "noise-both",
+    "room",
+    "spin",
+];
+
+/// Whether tests may do that. If a limit does not hold, they can bring a machine
+/// down. So they run only with `FLOODS=1`, which CI sets. A test that gets
+/// `false` ends there.
+pub fn floods() -> bool {
+    let may = std::env::var_os("FLOODS").is_some_and(|value| value == "1");
+    if !may {
+        assert!(std::env::var_os("CI").is_none(), "CI has to set FLOODS=1");
+        eprintln!("SKIPPED: this could bring the machine down. It needs FLOODS=1");
+    }
+    may
+}
+
+/// For a test that forgot to ask.
+#[track_caller]
+pub fn check(arguments: &[&str]) {
+    let is_one = arguments.first().is_some_and(|what| FLOODS.contains(what));
+    assert!(!is_one || floods(), "{arguments:?} needs floods()");
+}
+
 /// What came of one try of `tests/programs/hostile.c`.
 #[derive(Debug)]
 pub struct Tried(pub String);
@@ -106,6 +140,7 @@ impl Place {
     }
 
     pub fn order(&self, program: &str, arguments: &[&str]) -> Order {
+        check(arguments);
         Order {
             work: self.work.path().to_owned(),
             program: program.into(),
@@ -173,6 +208,7 @@ pub fn folder() -> TempDir {
 }
 
 pub fn outside(arguments: &[&str]) -> Tried {
+    check(arguments);
     let output = Command::new(hostile())
         .args(arguments)
         .output()

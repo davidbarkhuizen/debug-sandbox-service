@@ -441,6 +441,8 @@ Without a network, in CI, with the external programs installed there. **CI has t
 
 **`tests/run.sh` runs the tests in a unit of their own,** with a control group handed to them, as the service will have. With `cargo test` alone there is none, so the tests with a sandbox say that they were skipped. The unit has limits too, against a test that goes wrong.
 
+**Tests that take all they can get** of memory, processes, processors or room could bring a machine down if a limit does not hold. They run only with `FLOODS=1`, which CI sets. Elsewhere they say that they were skipped, and `tests/run.sh` says it too. Set it only on a machine with nothing else on it.
+
 - **The sandbox**, with small hostile programs: home, `/etc`, environment, other contexts, other processes, network, the service's own port and secret, further namespaces
 - **Building:** `.incbin` and `#include` of files outside; names with `..` or `/`; two includes of the same name; `gcc -wrapper`; an output that is a link, a pipe, a device or a folder; many files that together are too large; two builds at once
 - **Starting:** `cc`; a program that is not there, not executable or of a wrong format; `exit(139)` and signal 11 are told apart; a thread of the service that ends; a forged report, and a starter that is killed

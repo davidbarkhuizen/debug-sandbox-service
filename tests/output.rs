@@ -112,7 +112,14 @@ fn a_file_has_a_size() {
         assert_eq!(outcome.ended, Ended::Limit(Limit::FileSize), "{size}");
         assert_eq!(outcome.file, None);
     }
+}
 
+#[test]
+fn all_files_together_have_a_size() {
+    if !common::floods() {
+        return;
+    }
+    let Some(shop) = Workshop::new() else { return };
     let outcome = shop.build("/work/hostile", &["flood", "/out"]);
     let flood = Tried::new("flood", &outcome.output);
     assert!(

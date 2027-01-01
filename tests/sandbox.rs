@@ -132,6 +132,9 @@ fn only_tmp_and_shared_memory_can_be_written() {
 /// Folders in memory take memory of the machine.
 #[test]
 fn what_can_be_written_has_a_size() {
+    if !common::floods() {
+        return;
+    }
     let Some(place) = Place::new() else { return };
     for path in ["/tmp/new", "/dev/shm/new"] {
         assert!(place.inside(&["room", path, "60"]).found().is_some());
