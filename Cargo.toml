@@ -12,10 +12,20 @@ publish = false
 # Marks files that the service itself inherited, so that no sandbox gets them.
 # It needs `unsafe`, which stays there.
 close_fds = "0.3.2"
+# HTTP/1.1 by a library that many services use, and the two that it needs for
+# bodies and for tokio.
+http-body-util = "0.1.5"
+hyper = { version = "1.13", features = ["http1", "server"] }
+hyper-util = { version = "0.1.23", features = ["tokio"] }
 # System calls without `unsafe` and without a part in C.
 rustix = { version = "1.1", features = ["event", "fs", "net", "param", "process", "rand"] }
+serde_json = "1.0"
 # `SIGTERM`, which needs `unsafe` as well.
 signal-hook = "0.4"
+# Compares the secret in a time that says nothing of it.
+subtle = "2.6"
+# Waits for connections and times, on one thread.
+tokio = { version = "1.55", features = ["net", "rt", "sync", "time"] }
 
 [dev-dependencies]
 tempfile = "3.27"

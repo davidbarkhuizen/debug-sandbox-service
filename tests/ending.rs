@@ -206,8 +206,14 @@ fn serve_runs_until_it_is_told_to_end() {
 fn serve_in(folder: Option<&Path>) {
     let parent = folder.unwrap_or(Path::new("/var/tmp"));
     let prefix = format!("{}/debug-sandbox-service-", text(parent));
+    let runtime = tempfile::tempdir().expect("a folder");
     let mut service = Command::new(STARTER)
-        .arg("serve")
+        .args(["serve", "--port", "0"])
+        // In the unit of the system, that of this test is the port.
+        .stdin(Stdio::null())
+        // Not where clients of this computer look for servers.
+        .env("XDG_RUNTIME_DIR", runtime.path())
+        .env_remove("RUNTIME_DIRECTORY")
         .env_remove("CACHE_DIRECTORY")
         .envs(folder.map(|folder| ("CACHE_DIRECTORY", folder)))
         .spawn()

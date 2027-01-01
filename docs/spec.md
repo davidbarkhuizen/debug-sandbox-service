@@ -2,7 +2,7 @@
 
 A service to build, run and debug programs in a sandbox, over HTTP and later as an MCP server. Below, it is called **the service**.
 
-Proposed on 30 December 2026, approved in general by the owner, and revised after an independent review on the same day. Revised again on 31 December 2026 after a second review: it now has the common interface for tool servers, in place of one of its own ([section 16](#16-decisions-and-open-questions)). Corrected on 1 January 2027, when the work was planned. Not built. The needs behind it came from [yoke](https://github.com/davidbarkhuizen/yoke), an LLM-integrated work environment for the terminal, which will be its first client. It can be read without knowing yoke. The 15 tools are described in [a document of their own](tools.md).
+Proposed on 30 December 2026, approved in general by the owner, and revised after an independent review on the same day. Revised again on 31 December 2026 after a second review: it now has the common interface for tool servers, in place of one of its own ([section 16](#16-decisions-and-open-questions)). Corrected on 1 January 2027, when the work was planned. Being built: the sandbox and the interface are there, and no tool yet. The needs behind it came from [yoke](https://github.com/davidbarkhuizen/yoke), an LLM-integrated work environment for the terminal, which will be its first client. It can be read without knowing yoke. The 15 tools are described in [a document of their own](tools.md).
 
 **How a claim is known:** **[T]** was tried on one x86-64 machine with Ubuntu 26.04, with small programs. **[H]** was read in the help text of a program. **[V]** was read in a manual or in the documentation of Linux. **[A]** is assumed. All examples are made up to show the form.
 
@@ -99,6 +99,8 @@ What is particular to this service:
 - **`stop`** ends a job. The program of a session is stopped where it is, and the session stays. The call that was running is answered with 422 `stopped`, as the common interface wants it. What the program did until then is seen by the next call: `inspect_registers_state` says where it stands. For a call that is over, `stop` does nothing. If it arrives before its call, that call is not carried out.
 - **`DELETE`** during a call ends that too.
 - **`email`** is not used, and is not an error.
+- **Each connection is for one request.** The service closes it after the answer. So no client sends a call on one that is just being closed, and then does not know whether the call arrived.
+- **Further errors:** 404 `not_found` and 405 `wrong_method` for other paths and methods, and 408 `timeout` for a request that did not arrive in time.
 - **`problems`** names missing programs, a sandbox that does not work, handlers for crashes that are on, `ptrace_scope` 0, and a machine that is too small for the limits.
 
 **A failure of the client's program is no error of the service.** An assembler that finds a mistake, a program that crashes and one that runs out of time are results, with status 200.
@@ -271,7 +273,10 @@ They are settings of the service. A call can only ask for less.
 | Processes | 64. More cannot be started: `fork` fails, and the program goes on [V] |
 | Output that is kept | 1 MB for each job or session, output and errors together. The oldest goes first in a session. A job is ended. The answer has at most 1,000,000 characters as JSON, in which a control character takes 6. What is over that is cut, and `notes` says so |
 | One file, one build folder | 16 MB, 64 MB |
-| What a client sends | 1 MB for a source, 16 MB for one included file, 24 MB for a whole request. More is `too_large` |
+| What a client sends | 1 MB for a source, 16 MB for one included file, 24 MB for a whole request, with at most 10,000 values, as each takes much more memory than its text. More is `too_large` |
+| Headers of a request | 16 KB, within 5 s |
+| The whole request | Within 60 s. At most 4 are read at once, and others wait |
+| Connections at once | 200. Others wait |
 | Contexts, sessions, jobs at once | 8, 4, 4 |
 | All together | Memory and processor of all jobs and sessions, by default three quarters of what the machine has. The service itself is in another group, with a higher `cpu.weight`, so that it can always answer |
 
@@ -346,13 +351,15 @@ This is the task of the one who sets it up. The documentation of the service des
 | **It listens only on `127.0.0.1`,** port 7391 unless set otherwise. No setting opens it to the network | Being open by mistake, listening, and changing what is sent |
 | From another machine, the only way is **SSH, and the client logs in with an SSH certificate.** No password, and no key without a certificate | Others in the network |
 | The client knows the machine by a certificate too, that of its SSH server | Another machine that pretends to be the service |
-| Wrong secrets are logged at most once a minute, with their number. Nobody is locked out: all programs of a machine share `127.0.0.1`, so any of them, or a web page, could lock out the user. The secret has 256 random bits, written as 64 hexadecimal digits, and cannot be guessed | Filling the log |
+| A `Host` is needed once, and the secret once. A host in the first line of a request, as for a proxy, is refused too | Getting around the rules |
+| A stranger is refused before the body of the request is read | Filling the memory |
+| Wrong secrets, and requests from web pages, are logged at most once a minute, with their number. Nobody is locked out: all programs of a machine share `127.0.0.1`, so any of them, or a web page, could lock out the user. The secret has 256 random bits, written as 64 hexadecimal digits, and cannot be guessed | Filling the log |
 
 **On the same machine,** the service runs as a unit of the user, and writes the file of the common interface, `$XDG_RUNTIME_DIR/tool-servers/debug-sandbox-service.json`. A unit of the system would not do there: a client such as yoke refuses a file and a port that belong to another user.
 
-**On a machine of its own,** it is a unit of the system with an account of its own. It writes the same content to `/run/debug-sandbox-service/service.json`, mode 0640, with the group `sandbox-client`. A process can give a file only to a group that it is in [T], so the unit has `SupplementaryGroups=sandbox-client`. Besides the service, only the account of that name has that group.
+**On a machine of its own,** it is a unit of the system with an account of its own. It writes the same content to `/run/debug-sandbox-service/service.json`, the only folder in `/run` that the unit sees, mode 0640, with the group `sandbox-client`. A process can give a file only to a group that it is in [T], so the unit has `SupplementaryGroups=sandbox-client`. Besides the service, only the account of that name has that group.
 
-**There, the service has no network of its own** (`PrivateNetwork=yes`). The firewall sees only packets, and an empty `/run` closes only sockets with a file. But some sockets of the system have none, and three could be reached from the account of the service [T]. So systemd opens port 7391, by a unit for the socket, and passes it to the service as its standard input. That works without `unsafe`. As a unit of a user, the service opens the port itself. [The units](units.md) are described in a document of their own.
+**There, the service has no network of its own** (`PrivateNetwork=yes`). The firewall sees only packets, and an empty `/run` closes only sockets with a file. But some sockets of the system have none, and three could be reached from the account of the service [T]. So systemd opens port 7391, by a unit for the socket, and passes it to the service as its standard input. That works without `unsafe`. It takes only one on `127.0.0.1`. As a unit of a user, the service opens the port itself. [The units](units.md) are described in a document of their own.
 
 **From another machine,** see below. The client then has the same file in the same place as for a local service, so it need not know where the service is.
 
@@ -434,6 +441,8 @@ It uses the `ssh` of the system, and holds no keys. As a unit of the user, it ma
 - **The sandbox behind another border,** so that a small virtual machine could take the place of `bwrap`.
 - **The tools are described once,** in the code, and `info` is made from that. A test compares it with [the document](tools.md).
 
+- **The log** is the standard error, which goes to the journal. Each call has one line: the name of the tool, `ok` or the code of the error, and the seconds. A name that the service does not know is written as `?`. If the service makes a mistake (a panic), only its place in the code is logged, as its text could have a part of a source in it.
+
 ## 12. The MCP adapter
 
 **HTTP is the base, and MCP a thin layer on it.** Editors, scripts, tests and programs in any language can use HTTP. MCP is how existing agents find tools without anybody writing a client for them. With both, one sandbox serves all.
@@ -466,7 +475,7 @@ Without a network, in CI, with the external programs installed there. **CI has t
 - **Sessions:** each tool in each state; a crash; a loop with a condition; a change of memory; output that looks like GDB's answers; a program that ends GDB, writes to its channel, or blocks all signals; two threads, of which both stand still and can be read; children after `fork`; `detach`, `kill` and `run` as raw commands; a command that takes too long; `int 0x80`; arguments with spaces, quotes and `$`
 - **Looking without running:** calls of functions, by name and by pointer; `$_shell`; changes of memory and registers; quotes, brackets and line ends; the check of the service refuses all of them. The settings of GDB are tested by themselves, and refuse all but `$_shell`. The program is at the same place, with the same registers and memory, before and after
 - **Addresses:** one from `disassemble_with_objdump` works as a breakpoint, with and without the C library
-- **The common interface:** its own tests, against this service. Each tool twice with the same `request_id`; a connection that breaks before, during and after a call; the service started anew between a call and its repeat; `stop` before, during and after its call; a second call at the same time; an unknown context
+- **The common interface:** `tests/interface.rs` has the rules that every tool server has. It needs only an address and a secret: with `TOOL_SERVER=FILE`, it tries a server that runs, by its file for clients. Further: each tool twice with the same `request_id`; a connection that breaks before, during and after a call; the service started anew between a call and its repeat; `stop` before, during and after its call; a second call at the same time; an unknown context
 - **Ending:** the client dies, the service is killed, `SIGTERM`, times run out. No process and no file is left
 - **Access:** no secret, a wrong one, `Origin`, `Host`; no address but `127.0.0.1` can be set; many wrong secrets, after which the right one still works
 - **SSH,** with a server of the test's own: a password, a key without a certificate, one that has run out, one that is revoked, one for another account, another authority, a machine without a certificate; a shell, a terminal, another port, a port in the other direction. All are refused. The service starts anew while the connection stays up, and the client gets the new secret

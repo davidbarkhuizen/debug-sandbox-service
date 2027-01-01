@@ -24,8 +24,8 @@ use super::channel::{LARGEST, NoFile, Reason, Report, receive_task, send_report}
 use super::groups;
 
 /// Goes into a control group, sets the limit for core files, and then becomes
-/// another program, which is `bwrap`. The hidden command `enter` has the path of the group, the program
-/// and its arguments.
+/// another program, which is `bwrap`. The hidden command `enter` has the path of
+/// the group, the program and its arguments.
 pub fn enter(arguments: &[OsString]) -> ExitCode {
     let [group, program, arguments @ ..] = arguments else {
         return ExitCode::FAILURE;

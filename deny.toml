@@ -9,7 +9,11 @@ version = 2
 # A licence is added with the first library that has it.
 [licenses]
 version = 2
-allow = ["MIT"]
+allow = [
+    "MIT",
+    # subtle
+    "BSD-3-Clause",
+]
 
 [bans]
 multiple-versions = "allow"
