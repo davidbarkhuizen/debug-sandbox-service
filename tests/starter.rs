@@ -371,14 +371,19 @@ fn a_crash_starts_no_handler() {
     let path = copy("crash-outside");
     let status = Command::new(path).arg("crash").status();
     assert!(!status.expect("it starts").success());
-    let start = Instant::now();
-    while !was_handled("crash-outside") {
-        assert!(start.elapsed() < Duration::from_secs(30), "no handler");
-        std::thread::sleep(Duration::from_millis(200));
-    }
-    std::thread::sleep(Duration::from_secs(2));
     // A program can still set the limit to 0, and the handler runs. This is
-    // open until such calls are refused, and then has to be `false`.
-    assert!(was_handled("crash-loudly"));
-    assert!(!was_handled("crash-quiet"));
+    // open until such calls are refused, and then has to be turned round.
+    let start = Instant::now();
+    for name in ["crash-outside", "crash-loudly"] {
+        while !was_handled(name) {
+            assert!(
+                start.elapsed() < Duration::from_secs(30),
+                "not handled: {name}"
+            );
+            std::thread::sleep(Duration::from_millis(200));
+        }
+    }
+    // The first of the three. Time for an entry that comes late.
+    std::thread::sleep(Duration::from_secs(2));
+    assert!(!was_handled("crash-quiet"), "the quiet one was handled");
 }

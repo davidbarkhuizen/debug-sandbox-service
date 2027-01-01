@@ -4,9 +4,10 @@
 //! From outside, a crash by signal 11 and `exit(139)` look the same, and a
 //! program that is not there looks like one that ended with 1.
 
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::fs::File;
 use std::io::{self, Read};
+use std::os::unix::fs::FileExt;
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::Path;
 use std::process::{Command, ExitCode};
@@ -20,6 +21,23 @@ use rustix::process::{
 };
 
 use super::channel::{LARGEST, NoFile, Reason, Report, receive_task, send_report};
+use super::groups;
+
+/// Goes into a control group, and then becomes another program, which is
+/// `bwrap`. The hidden command `enter` has the path of the group, the program
+/// and its arguments.
+pub fn enter(arguments: &[OsString]) -> ExitCode {
+    let [group, program, arguments @ ..] = arguments else {
+        return ExitCode::FAILURE;
+    };
+    let error = match groups::enter(Path::new(group)) {
+        // It comes back only if it fails.
+        Ok(()) => Command::new(program).args(arguments).exec(),
+        Err(error) => error,
+    };
+    eprintln!("enter: {error}");
+    ExitCode::FAILURE
+}
 
 /// Its channel is its standard input.
 pub fn main() -> ExitCode {
@@ -39,9 +57,18 @@ fn serve() -> io::Result<()> {
         return Err(io::Error::other("this runs only in a sandbox"));
     }
     let channel = io::stdin();
+    // Its own files in `/proc` are closed to it, as its binary cannot be read.
+    // They are open only for this. No program is here yet.
+    set_dumpable_behavior(DumpableBehavior::Dumpable)?;
+    let order_of_end = File::options()
+        .read(true)
+        .write(true)
+        .open("/proc/self/oom_score_adj");
     // The program has the same account. This closes the open files and the
     // memory of the starter to it.
     set_dumpable_behavior(DumpableBehavior::NotDumpable)?;
+    let order_of_end = order_of_end?;
+    let usual = io::read_to_string(&order_of_end)?;
     // With exactly 1, the kernel starts no handler for crashes, which would run
     // outside the sandbox. With 0, it would.
     let least = Some(1);
@@ -65,6 +92,9 @@ fn serve() -> io::Result<()> {
         .stderr(errors)
         // So that a signal to its own group does not end the starter.
         .process_group(0);
+    // If memory runs out, the program and its children go first, and not the
+    // starter. They get this from it, so it holds for them from the beginning.
+    order_of_end.write_all_at(b"1000", 0)?;
     let start = Instant::now();
     let mut started = command.spawn();
     // The service wrote the file a moment ago. Another program that it started
@@ -76,6 +106,7 @@ fn serve() -> io::Result<()> {
         std::thread::sleep(Duration::from_millis(5));
         started = command.spawn();
     }
+    order_of_end.write_all_at(usual.as_bytes(), 0)?;
     // The starter would otherwise hold the output open.
     drop(command);
     let report = match started {

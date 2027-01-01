@@ -263,7 +263,7 @@ They are settings of the service. A call can only ask for less.
 
 **If there is no room for a context,** the one that was not used for the longest time is ended, if that is over 10 minutes. Its next call gets `no_such_context`. Otherwise a client that crashed would block the next one for 2 hours. **If there is no room for a session,** the same rule ends only a session: its context and build folder stay, and its next call gets `invalid_session`. If there is none to end, the answer is `busy`. It is also `busy`, at once, if 4 jobs are running.
 
-**Limits for all processes of a job or session together need a control group.** The service makes them itself, below one that `systemd` hands to it (`Delegate=yes`). It has to be in a group of its own below that one (`DelegateSubgroup=`), or it cannot pass on the limits [A]. Nor may it write the limits of the unit's own group, which belong to `systemd` [V]. So the limits for all together are on a group `work` below it:
+**Limits for all processes of a job or session together need a control group.** The service makes them itself, below one that `systemd` hands to it (`Delegate=yes`). It has to be in a group of its own below that one (`DelegateSubgroup=`), or it cannot pass on the limits [T]. This works in a unit of the user and in one of the system [T]. Nor may it write the limits of the unit's own group, which belong to `systemd` [V]. So the limits for all together are on a group `work` below it:
 
 ```
 the unit
@@ -277,11 +277,21 @@ the unit
 
 Groups below a unit of the user worked, with limits of memory and processes, and with `cgroup.kill` to end all at once [T]. `memory.events` tells that memory was the reason, which nothing else does [T].
 
+- **The service goes into the group first, and then becomes `bwrap`,** by its hidden command `enter`. So nothing of a sandbox runs outside its group
+- **Each limit is read back.** One that cannot be written, or that the kernel does not give back as it was written, is an error, and nothing starts
+- **`memory.swap.max` is 0.** With `memory.max` alone, a program goes on into swap
+- **What is in `/tmp`, `/dev/shm` and `/out` counts** for the memory of the job [T]
+- **If memory runs out, the program and its children go first,** and not the starter (`oom_score_adj`). They have that from their start: when it was set a moment later, children did not have it, and the kernel ended their parent in place of them [T]
+- `pids.max` is 67: 64 for the program, and 3 for `bwrap` and the starter
+
 `systemd-run --user --scope` is no way for a machine without a login: it fails there, as there is no session [T]. If no control group can be had, the service does not start anything, as without a sandbox.
 
 ### Ending
 
 - `bwrap --die-with-parent` ends what is inside if the service dies. **It follows the thread that started it, and not the process:** when that thread ended, the sandbox was killed although the process went on [T]. So one thread starts all sandboxes, and lives as long as the service. `bwrap` begins to follow it only a moment after its start: one that lost its parent before that ran on [T]. The control group ends that one too.
+- **A sandbox is ended by `cgroup.kill`,** again and again until the kernel counts nobody in the group (`populated 0` in `cgroup.events`). That the group can be deleted says too little: it could be while its last processes were still ending [T]. A frozen group can be ended as well [T].
+- **A process that the kernel cannot end now holds up nobody.** The answer waits for it at most 2 seconds. Then the thread that starts sandboxes tries again every 20 ms, between its other work.
+- At its start, the service ends what an earlier one left in `work`.
 - At its start, the service deletes the folders that earlier ones left. Each must have such a name, belong to this account alone, have the mark of a service in it, and not be locked. So the folder of another service that runs is left alone. Links are deleted, and not what they lead to. What no service makes, such as a folder within a build folder, stays.
 - `SIGTERM` ends all contexts first.
 
@@ -422,6 +432,8 @@ It uses the `ssh` of the system, and holds no keys. As a unit of the user, it ma
 ## 13. Tests
 
 Without a network, in CI, with the external programs installed there. **CI has to be able to use `bwrap`:** Ubuntu 26.04 has the AppArmor profile for it, and GitHub offers that system [V]. So CI runs on `ubuntu-26.04`, by number, and not on `latest`. A test that needs a missing one fails in CI, and says elsewhere that it was skipped.
+
+**`tests/run.sh` runs the tests in a unit of their own,** with a control group handed to them, as the service will have. With `cargo test` alone there is none, so the tests with a sandbox say that they were skipped. The unit has limits too, against a test that goes wrong.
 
 - **The sandbox**, with small hostile programs: home, `/etc`, environment, other contexts, other processes, network, the service's own port and secret, further namespaces
 - **Building:** `.incbin` and `#include` of files outside; names with `..` or `/`; two includes of the same name; `gcc -wrapper`; an output that is a link, a pipe, a device or a folder; many files that together are too large; two builds at once
