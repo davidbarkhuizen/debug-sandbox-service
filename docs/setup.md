@@ -1,6 +1,6 @@
 # Setting up the machine
 
-How a clean computer becomes a machine for debug-sandbox-service. [The specification](spec.md#isolating-the-machine) says why it should be one of its own. **The service itself is being built.** This prepares all that it needs so far.
+How a clean computer becomes a machine for debug-sandbox-service. [The specification](spec.md#isolating-the-machine) says why it should be one of its own. This prepares all that the service needs. Installing it comes [after that](#later).
 
 ## Before you begin
 
@@ -15,7 +15,7 @@ Ubuntu Server 26.04, with the defaults, and:
 - "Install OpenSSH server" turned on. If you can, import or copy your public key, so that you can turn passwords off later
 - no further packages or snaps
 
-If the router allows it, give the computer a fixed address.
+If the router allows it, give the computer a fixed address, and connect to that. After the next step, its name with `.local` is not found any more, as the firewall does not let in such questions.
 
 **Ubuntu Desktop works too,** if it is there already. Such a machine needs no desktop while it runs the service, and each program less is one less to attack. This starts it without one, from the next start on. `graphical.target` brings it back:
 
@@ -90,7 +90,7 @@ Keep the present connection open, and try a second one before you close it.
 
 ## Later
 
-[Installing the service and its units](units.md) comes next. Then come [the certificates for SSH](spec.md#from-another-machine-ssh-with-certificates), for which this guide has no steps yet, and [the unit on the client](units.md#from-another-computer).
+[Installing the service and its units](units.md#on-a-machine-of-its-own) comes next, and then [connecting another computer](ssh.md).
 
 ## How it is tested
 

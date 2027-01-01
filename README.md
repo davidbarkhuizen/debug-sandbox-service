@@ -11,7 +11,7 @@ A service to build, run and debug native programs in a sandbox: over HTTP for an
 
 Its first client will be [yoke](https://github.com/davidbarkhuizen/yoke), an LLM-integrated work environment for the terminal.
 
-[Setting up the machine](docs/setup.md) can be done already.
+[Setting up the machine](docs/setup.md), [installing the service](docs/units.md) and [connecting another computer](docs/ssh.md) can be done already.
 
 ## Licence
 
