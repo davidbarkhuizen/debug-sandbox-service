@@ -2,9 +2,9 @@
 
 A service to build, run and debug programs in a sandbox, over HTTP and later as an MCP server. Below, it is called **the service**.
 
-Proposed on 30 December 2026, approved in general by the owner, and revised after an independent review on the same day. Revised again on 31 December 2026 after a second review: it now has the common interface for tool servers, in place of one of its own ([section 16](#16-decisions-and-open-questions)). Not built. The needs behind it came from [yoke](https://github.com/davidbarkhuizen/yoke), an LLM-integrated work environment for the terminal, which will be its first client. It can be read without knowing yoke. The 15 tools are described in [a document of their own](tools.md).
+Proposed on 30 December 2026, approved in general by the owner, and revised after an independent review on the same day. Revised again on 31 December 2026 after a second review: it now has the common interface for tool servers, in place of one of its own ([section 16](#16-decisions-and-open-questions)). Corrected on 1 January 2027, when the work was planned. Not built. The needs behind it came from [yoke](https://github.com/davidbarkhuizen/yoke), an LLM-integrated work environment for the terminal, which will be its first client. It can be read without knowing yoke. The 15 tools are described in [a document of their own](tools.md).
 
-**How a claim is known:** **[T]** was tried on one x86-64 machine with Ubuntu 26.04, with small programs. **[H]** was read in the help text of a program. **[A]** is assumed. All examples are made up to show the form.
+**How a claim is known:** **[T]** was tried on one x86-64 machine with Ubuntu 26.04, with small programs. **[H]** was read in the help text of a program. **[V]** was read in a manual or in the documentation of Linux. **[A]** is assumed. All examples are made up to show the form.
 
 ## 1. Purpose
 
@@ -112,6 +112,7 @@ From outside `bwrap`, a crash by signal 11 and a program that calls `exit(139)` 
 **The report can be attacked.** With a pipe, a program wrote a false report into it, through `/proc` [T]. So:
 
 - **All channels out of the sandbox are pairs of sockets:** those of the starter, of GDB and of `strace`. They are closed in the program that is started
+- **`strace` writes to its standard error, and that is the socket.** With `-o`, it cannot write to one: `No such device or address` [T]. A shell between `strace` and the program gives the program its own output. The calls of that shell, before the second `execve`, are left out. The service reads the socket all the time: if nobody reads, `strace` and the program stand still [T]
 - The service takes one report, only from the starter, and treats it as untrusted, as all that comes from inside
 - A program can still end the starter. Then the result says `starter_lost`, and not that all went well
 
@@ -152,7 +153,7 @@ A session is closed with a reason: closed by the client, replaced by another, no
 
 - Below the group of the session, on which the limits are, there are two: one for GDB, and one for the program. Otherwise GDB would freeze too
 - The service moves the program into its group at its first stop, by its number outside. If a raw `run` starts another, that is moved as well
-- Registers and memory can be read and changed while it is frozen [T]. A step gives no answer until the group is thawed [T], so the service thaws it before each command that moves the program. A step with thaw and freeze took 2.2 ms [T]
+- Registers and memory can be read and changed while it is frozen [T]. A step gives no answer until the group is thawed [T], so the service thaws it before each step, each `continue`, and **each raw command**, as nobody knows beforehand whether that one moves the program. A step with thaw and freeze took 2.2 ms [T]
 
 ### Steps
 
@@ -162,13 +163,35 @@ The service makes each of `count` steps by itself, as GDB does not say how many 
 
 They are pipes. The C library then holds output back until it has enough: at a breakpoint after `printf("Name: ")`, the text had not arrived [T]. The description of the tool says so.
 
-**The program must not get GDB's own channel.** Started by GDB without its shell, it wrote into that [T]. With the shell, `$HOME` in an argument was replaced [T]. So the starter gives the program its input and output, by GDB's `exec-wrapper`, and arguments arrive exactly as they were given. How this is done best is tried as the first thing of step 4 of [the order of work](#14-order-of-work).
+**The program must not get GDB's own channel.** Started by GDB without its shell, it wrote into that [T]. With the shell, `$HOME` in an argument was replaced [T]. So:
+
+- **The shell is on** (`startup-with-shell on`), and GDB's `exec-wrapper` has redirections in it, which give the program its own input and output and close GDB's channel. With the shell off, GDB ignores `exec-wrapper` [T]
+- **Each argument is in single quotes.** `$HOME`, double spaces and a quote then arrived exactly as they were given [T]
+- Still to be tried, as the first thing of step 4 of [the order of work](#14-order-of-work): input, closing of all other files, line ends in arguments, and the variables `LINES` and `COLUMNS`, which GDB adds [A]
 
 ### Raw commands
 
 GDB can start a shell [H], but only in the sandbox, so commands are not filtered. A command that moves the program makes a stop like any other.
 
 **A command can break the service's connection to GDB, or take the program away,** and no filter could prevent that: `python`, `source` and `define` lead to every setting, and after `detach` the process was free of GDB [T]. So after each raw command, the service looks at what GDB has. If it does not answer as it should, or does not have exactly the one program, the session is closed as `debugger_lost`, and all of its processes are ended.
+
+### Looking without running
+
+`inspect_registers_state` and `dump_memory_region` have no `runs`, so a client does not ask its user before them. **So they must start nothing, and change nothing.** An expression of GDB can do both. `print f()` calls a function of the program, and this was tried with GDB 17.1, in the sandbox [T]:
+
+| With `may-call-functions off` | |
+|---|---|
+| `f()`, a call by a pointer, an indirect function, a text such as `"abc"` (GDB asks the program for memory) | Refused. Nothing ran |
+| `$_shell("/work/evil")` | **Ran.** It is a function of GDB, and not of the program. It can start any program of the build folder |
+| `total=99`, `total++`, `$rax=5` | Changed memory and registers. `may-write-memory off` and `may-write-registers off` refuse that |
+| `break … if f()` | Accepted. The setting is asked only when the condition is tested |
+
+So that setting alone is not enough. There are two protections. The first stops all of the above, and the second stands behind it for all but `$_shell`:
+
+1. **The service reads the expression first,** and GDB gets only what fits this form: terms with `+`, `-` or `*` between them. A term is a whole number, a register such as `$rsp`, a name, or `&` and a name. There are no brackets, quotes, `=` or line ends, and no other names with `$`. So there is no way to write a call, a change, or a second command. All else is `invalid_request`, and the message names `run_gdb_command`
+2. **GDB gets `may-call-functions`, `may-write-memory` and `may-write-registers` `off`** before such a look, and `on` after it. They are set each time, as a raw command can change them. Left `off`, a condition with a call in it would stop the program with an error [T]. If one of them cannot be set, the look is not carried out
+
+Names of registers are compared with those that GDB has, and never reach it as an expression. `report_registers` and `report_memory` follow the same rules, although their tools have `runs`.
 
 ### What is fast
 
@@ -194,11 +217,11 @@ Made with `bwrap` (Bubblewrap) for each job and each session. No argument of a c
 
 **`/out` is in memory for a reason.** A limit for one file does not limit how many there are: with a limit of 2 MB for a file, 40 files of 1 MB were written [T]. On a disk, a hostile build could fill it. A size on a folder in memory stopped the same writing [T], and it counts for the memory of the job. How an output gets out is in [section 6](#how-building-works).
 
-**The service's own files** are in a folder that no sandbox can write to. It opens them without following links and without leaving the folder (`openat2` with `RESOLVE_BENEATH` and `RESOLVE_NO_SYMLINKS`).
+**The service's own files** are in a folder that no sandbox can write to: `$XDG_RUNTIME_DIR/debug-sandbox-service` for a unit of the user, and `/var/cache/debug-sandbox-service` for the unit of the system. It opens them without following links and without leaving the folder (`openat2` with `RESOLVE_BENEATH` and `RESOLVE_NO_SYMLINKS`).
 
-**Hardening.** `--unshare-all --unshare-user --disable-userns` lets nothing inside make further namespaces, where many defects of Linux were found. `--disable-userns` needs `--unshare-user` beside it, or `bwrap` refuses [T]. A list of refused system calls (`--seccomp` [H]) comes on top: `bpf`, `perf_event_open`, `userfaultfd`, `io_uring`, kernel modules, keys. It leaves `ptrace` and `personality`, which GDB needs. With such a list, GDB with breakpoints and watchpoints, `strace`, `cc` and the linker all worked [T]. Calls by the 32-bit and x32 ways are refused altogether: `int 0x80` would get round a list for 64 bits. Sockets are allowed only as `AF_UNIX`, `AF_INET` and `AF_INET6`: others, such as `AF_VSOCK`, are not held by a network of its own. `--new-session` keeps a program from the terminal in which the service was started. The arguments of `bwrap` are passed by `--args`, or a program can read them in `/proc/1/cmdline`, with paths of the machine [T]. Some paths are still in `mountinfo`, so none of them has the name of a user.
+**Hardening.** `--unshare-all --unshare-user --disable-userns` lets nothing inside make further namespaces, where many defects of Linux were found. `--disable-userns` needs `--unshare-user` beside it, or `bwrap` refuses [T]. A list of refused system calls (`--seccomp` [H]) comes on top: `bpf`, `perf_event_open`, `userfaultfd`, `io_uring`, kernel modules, keys. It leaves `ptrace` and `personality`, which GDB needs. With such a list, GDB with breakpoints and watchpoints, `strace`, `cc` and the linker all worked [T]. Calls by the 32-bit and x32 ways are refused altogether: `int 0x80` would get round a list for 64 bits. Sockets are allowed only as `AF_UNIX`, `AF_INET` and `AF_INET6`: others, such as `AF_VSOCK`, are not held by a network of its own. `--new-session` keeps a program from the terminal in which the service was started. The arguments of `bwrap` are passed by `--args`, or a program can read them in `/proc/1/cmdline`, with paths of the machine [T]. Some paths are still in `mountinfo`, so none of them may have the name of a user: the service's own binary gets into the sandbox as a copy (`--file`), and not by its path, and the folders of the service are not in a home (below).
 
-**`int 0x80` is a frequent mistake of models** in 64-bit code. If the program just disappeared, nobody would know why. So it is refused with `SECCOMP_RET_TRAP`: a debugger stops at the instruction [A], and the result says `int 0x80 is not allowed here: use syscall`.
+**`int 0x80` is a frequent mistake of models** in 64-bit code. If the program just disappeared, nobody would know why. So it is refused with `SECCOMP_RET_TRAP`: the program gets the signal `SIGSYS`, and the result says `int 0x80 is not allowed here: use syscall`. **In a debugger, the program then stands after the instruction,** and not at it. The address in `$_siginfo` is that one too [T]. The instruction has 2 bytes, so the service names the address 2 before it in `notes`.
 
 **What was tried [T]:** GDB, by its machine interface, in such a sandbox, with the list of system calls and in control groups with limits of memory. It started a program, made single steps, kept its state while idle, read registers and memory, and ran it to the end. **Not tried:** floods of processes, a unit of the system for an account without a login, and Ubuntu 24.04.
 
@@ -223,15 +246,30 @@ They are settings of the service. A call can only ask for less.
 | A session in all | 8 hours |
 | Memory of a job or session, all its processes together | 512 MB, without swap |
 | Processor, for a job or session | 2 cores, by `cpu.max` |
-| Processes | 64 |
-| Output that is kept | 1 MB for each job or session. The oldest goes first in a session. A job is ended. The answer has at most 1,000,000 characters |
+| Processes | 64. More cannot be started: `fork` fails, and the program goes on [V] |
+| Output that is kept | 1 MB for each job or session. The oldest goes first in a session. A job is ended. The answer has at most 1,000,000 characters as JSON, in which a control character takes 6. What is over that is cut, and `notes` says so |
 | One file, one build folder | 16 MB, 64 MB |
+| What a client sends | 1 MB for a source, 16 MB for one included file, 24 MB for a whole request. More is `too_large` |
 | Contexts, sessions, jobs at once | 8, 4, 4 |
-| All together | Memory and processor of the unit, by default three quarters of what the machine has. The service itself is in a group with a higher `cpu.weight`, so that it can always answer |
+| All together | Memory and processor of all jobs and sessions, by default three quarters of what the machine has. The service itself is in another group, with a higher `cpu.weight`, so that it can always answer |
 
-**If there is no room for a context or session,** the one that was not used for the longest time is ended, if that is over 10 minutes. Its next call gets `no_such_context`. Otherwise a client that crashed would block the next one for 2 hours. If there is none, the answer is `busy`.
+**Which limit was reached** is said in two ways. If the program was ended for it, `ended` is `limit`, and `limit` names it. If the program went on, `ended` says how it really ended, and `notes` names the limit. That is so for processes, and for a file that is too large if the program ignores the signal: then the write fails, and nobody but the program sees it.
 
-**Limits for all processes of a job or session together need a control group.** The service makes them itself, below one that `systemd` hands to it (`Delegate=yes`). It has to be in a group of its own below that one (`DelegateSubgroup=`), or it cannot pass on the limits [A]. This worked in a unit of the user, with limits of memory and processes, and with `cgroup.kill` to end all at once [T]. `memory.events` tells that memory was the reason, which nothing else does [T].
+**If there is no room for a context,** the one that was not used for the longest time is ended, if that is over 10 minutes. Its next call gets `no_such_context`. Otherwise a client that crashed would block the next one for 2 hours. **If there is no room for a session,** the same rule ends only a session: its context and build folder stay, and its next call gets `invalid_session`. If there is none to end, the answer is `busy`. It is also `busy`, at once, if 4 jobs are running.
+
+**Limits for all processes of a job or session together need a control group.** The service makes them itself, below one that `systemd` hands to it (`Delegate=yes`). It has to be in a group of its own below that one (`DelegateSubgroup=`), or it cannot pass on the limits [A]. Nor may it write the limits of the unit's own group, which belong to `systemd` [V]. So the limits for all together are on a group `work` below it:
+
+```
+the unit
+├─ service             the service itself
+└─ work                limits for all together
+   ├─ job-…            limits of one job
+   └─ session-…        limits of one session
+      ├─ debugger
+      └─ program       can be frozen
+```
+
+Groups below a unit of the user worked, with limits of memory and processes, and with `cgroup.kill` to end all at once [T]. `memory.events` tells that memory was the reason, which nothing else does [T].
 
 `systemd-run --user --scope` is no way for a machine without a login: it fails there, as there is no session [T]. If no control group can be had, the service does not start anything, as without a sandbox.
 
@@ -272,11 +310,11 @@ This is the task of the one who sets it up. The documentation of the service des
 | **It listens only on `127.0.0.1`,** port 7391 unless set otherwise. No setting opens it to the network | Being open by mistake, listening, and changing what is sent |
 | From another machine, the only way is **SSH, and the client logs in with an SSH certificate.** No password, and no key without a certificate | Others in the network |
 | The client knows the machine by a certificate too, that of its SSH server | Another machine that pretends to be the service |
-| Wrong secrets are logged at most once a minute, with their number. Nobody is locked out: all programs of a machine share `127.0.0.1`, so any of them, or a web page, could lock out the user. 256 random bits cannot be guessed | Filling the log |
+| Wrong secrets are logged at most once a minute, with their number. Nobody is locked out: all programs of a machine share `127.0.0.1`, so any of them, or a web page, could lock out the user. The secret has 256 random bits, written as 64 hexadecimal digits, and cannot be guessed | Filling the log |
 
 **On the same machine,** the service runs as a unit of the user, and writes the file of the common interface, `$XDG_RUNTIME_DIR/tool-servers/debug-sandbox-service.json`. A unit of the system would not do there: a client such as yoke refuses a file and a port that belong to another user.
 
-**On a machine of its own,** it is a unit of the system with an account of its own. It writes the same content to `/run/debug-sandbox-service/service.json`, mode 0640, with the group `sandbox-client`. Only the account of that name is in the group.
+**On a machine of its own,** it is a unit of the system with an account of its own. It writes the same content to `/run/debug-sandbox-service/service.json`, mode 0640, with the group `sandbox-client`. A process can give a file only to a group that it is in [T], so the unit has `SupplementaryGroups=sandbox-client`. Besides the service, only the account of that name has that group.
 
 **From another machine,** see below. The client then has the same file in the same place as for a local service, so it need not know where the service is.
 
@@ -353,7 +391,7 @@ It uses the `ssh` of the system, and holds no keys. As a unit of the user, it ma
 
 - **Rust, one program**, without a part in C. GDB is driven by its machine interface (`--interpreter=mi3` [T]).
 - **External programs** are looked for in `/usr/bin` only: `bwrap`; `as`, `ld`, `objdump`, `readelf`, `cc`, `gdb`, `strace`; `nasm`. The first is required. Links such as that of `cc` lead to `/etc/alternatives`.
-- **Started by the user**, or by `systemd`, on a machine of its own with an account of its own. Clients do not start it. It has to work without a desktop and without anybody logged in, so there the way is a unit of the system with `User=`, `Delegate=yes`, `DelegateSubgroup=` and `RuntimeDirectory=`. On the user's own machine, it is a unit of the user. Both are part of the repository.
+- **Started by the user**, or by `systemd`, on a machine of its own with an account of its own. Clients do not start it. It has to work without a desktop and without anybody logged in, so there the way is a unit of the system with `User=`, `Delegate=yes`, `DelegateSubgroup=`, `RuntimeDirectory=`, `CacheDirectory=` and `SupplementaryGroups=`. On the user's own machine, it is a unit of the user. Both are part of the repository.
 - **A debugger behind a border of its own** in the code, so that LLDB could come later. Only the names of some tools have GDB in them.
 - **The sandbox behind another border,** so that a small virtual machine could take the place of `bwrap`.
 - **The tools are described once,** in the code, and `info` is made from that. A test compares it with [the document](tools.md).
@@ -377,13 +415,14 @@ It uses the `ssh` of the system, and holds no keys. As a unit of the user, it ma
 
 ## 13. Tests
 
-Without a network, in CI, with the external programs installed there. **CI has to be able to use `bwrap`:** on Ubuntu 24.04 this needs an AppArmor profile that is not on by default, by reports. So the workflow loads one, or uses 26.04 if it is offered. This is settled in step 1. A test that needs a missing one fails in CI, and says elsewhere that it was skipped.
+Without a network, in CI, with the external programs installed there. **CI has to be able to use `bwrap`:** Ubuntu 26.04 has the AppArmor profile for it, and GitHub offers that system [V]. So CI runs on `ubuntu-26.04`, by number, and not on `latest`. A test that needs a missing one fails in CI, and says elsewhere that it was skipped.
 
 - **The sandbox**, with small hostile programs: home, `/etc`, environment, other contexts, other processes, network, the service's own port and secret, further namespaces
 - **Building:** `.incbin` and `#include` of files outside; names with `..` or `/`; two includes of the same name; `gcc -wrapper`; an output that is a link, a pipe, a device or a folder; many files that together are too large; two builds at once
 - **Starting:** `cc`; a program that is not there, not executable or of a wrong format; `exit(139)` and signal 11 are told apart; a thread of the service that ends; a forged report, and a starter that is killed
 - **Limits:** no end, all processors in use, ignored signals, memory, processes without end, output without end, large files; a limit for all together; a context that makes room for another
 - **Sessions:** each tool in each state; a crash; a loop with a condition; a change of memory; output that looks like GDB's answers; a program that ends GDB, writes to its channel, or blocks all signals; two threads, of which both stand still and can be read; children after `fork`; `detach`, `kill` and `run` as raw commands; a command that takes too long; `int 0x80`; arguments with spaces, quotes and `$`
+- **Looking without running:** calls of functions, by name and by pointer; `$_shell`; changes of memory and registers; quotes, brackets and line ends; the check of the service refuses all of them. The settings of GDB are tested by themselves, and refuse all but `$_shell`. The program is at the same place, with the same registers and memory, before and after
 - **Addresses:** one from `disassemble_with_objdump` works as a breakpoint, with and without the C library
 - **The common interface:** its own tests, against this service. Each tool twice with the same `request_id`; a connection that breaks before, during and after a call; the service started anew between a call and its repeat; `stop` before, during and after its call; a second call at the same time; an unknown context
 - **Ending:** the client dies, the service is killed, `SIGTERM`, times run out. No process and no file is left
@@ -465,13 +504,13 @@ If one of the steps 1 to 4 of the order of work fails, B is the way back.
 | Does yoke's yolo mode run programs without a question? | **Yes.** That is what it is for |
 | Which system for the machine? | **Ubuntu 26.04** |
 
-Open. The text above assumes the recommendations.
+**Decided by the owner on 1 January 2027:** the service is built as in this document, and in Rust.
+
+Open. The text above assumes the recommendations, and the work goes on with them.
 
 | | Question | Recommendation |
 |---|---|---|
-| 1 | Build it, or use what exists? | **Build it** ([section 15](#15-what-exists-already)) |
-| 2 | Rust? | **Yes**, one program without a runtime. The one who builds it may have reasons for another |
-| 3 | May sessions change registers and memory? | **Yes.** It is a normal part of finding a mistake, and changes nothing outside the sandbox |
-| 4 | Raw commands of GDB? | **Yes.** Otherwise each missing feature needs a new version |
-| 5 | Contexts that outlive the service? | **No.** The client has the sources |
-| 6 | MCP in the first release, or after it? | **After it.** The interface has to settle first |
+| 1 | May sessions change registers and memory? | **Yes.** It is a normal part of finding a mistake, and changes nothing outside the sandbox |
+| 2 | Raw commands of GDB? | **Yes.** Otherwise each missing feature needs a new version |
+| 3 | Contexts that outlive the service? | **No.** The client has the sources |
+| 4 | MCP in the first release, or after it? | **After it.** The interface has to settle first |
