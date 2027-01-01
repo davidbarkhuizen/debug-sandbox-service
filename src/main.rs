@@ -2,11 +2,12 @@ use std::path::Path;
 use std::process::ExitCode;
 
 use debug_sandbox_service::log::{log, only_places_of_panics};
-use debug_sandbox_service::remote::access;
+use debug_sandbox_service::remote::{access, connect};
 use debug_sandbox_service::{VERSION, sandbox, service};
 
 const USAGE: &str = "\
 Usage: debug-sandbox-service serve [--port NUMBER] | access [--file FILE]
+       | connect [--port NUMBER] [--account NAME] [--config FILE] MACHINE
        | --help | --version
 
 serve runs until SIGTERM, at port 7391 of 127.0.0.1 if no other is given. It has
@@ -14,7 +15,11 @@ to be started by systemd, with a control group of its own. See docs/units.md.
 
 access is what the SSH server runs for clients on another machine. It prints how
 they reach the service, with the secret, and prints it again after each change,
-until the connection ends. See docs/spec.md.";
+until the connection ends. See docs/spec.md.
+
+connect runs until SIGTERM, on the computer of the client. By the ssh of the system,
+it makes the service on MACHINE look like one here. --account is sandbox-client, and
+--config replaces ~/.ssh/config, if nothing else is given. See docs/units.md.";
 
 fn main() -> ExitCode {
     // Not `args`, which panics if an argument is not UTF-8.
@@ -35,6 +40,15 @@ fn main() -> ExitCode {
         [one, two, file] if one == "access" && two == "--file" => {
             return access(Path::new(file));
         }
+        [one, rest @ ..] if one == "connect" => {
+            let Some(options) = connect::Options::read(rest) else {
+                eprintln!("{USAGE}");
+                return ExitCode::from(2);
+            };
+            return end(connect::main(options));
+        }
+        // Hidden, as only `connect` starts this, on the way to `ssh`.
+        [one, rest @ ..] if one == "with-parent" => return connect::with_parent(rest),
         // Hidden, as only the service starts these two, on the way into a
         // sandbox and in it.
         [one] if one == "starter" => return sandbox::starter::main(),
@@ -48,18 +62,16 @@ fn main() -> ExitCode {
 }
 
 fn serve(port: Option<u16>) -> ExitCode {
-    match service::serve(port) {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(error) => {
-            log(format_args!("debug-sandbox-service: {error}"));
-            ExitCode::FAILURE
-        }
-    }
+    end(service::serve(port))
 }
 
 fn access(file: &Path) -> ExitCode {
     only_places_of_panics();
-    match access::run(file, std::io::stdout(), access::EVERY) {
+    end(access::run(file, std::io::stdout(), access::EVERY))
+}
+
+fn end(result: std::io::Result<()>) -> ExitCode {
+    match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             log(format_args!("debug-sandbox-service: {error}"));

@@ -1,8 +1,8 @@
-//! The time by which contexts grow old. Tests can move it.
+//! The time by which contexts grow old, and `connect` waits. Tests can move it.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 #[derive(Clone, Debug, Default)]
 pub struct Clock {
@@ -12,7 +12,16 @@ pub struct Clock {
 
 impl Clock {
     pub fn now(&self) -> Instant {
-        Instant::now() + Duration::from_millis(self.ahead.load(Ordering::Relaxed))
+        Instant::now() + self.ahead()
+    }
+
+    /// The time of the calendar.
+    pub fn today(&self) -> SystemTime {
+        SystemTime::now() + self.ahead()
+    }
+
+    fn ahead(&self) -> Duration {
+        Duration::from_millis(self.ahead.load(Ordering::Relaxed))
     }
 
     /// Only for tests.

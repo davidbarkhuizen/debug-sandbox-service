@@ -23,7 +23,7 @@ pub const FILE: &str = "/run/debug-sandbox-service/service.json";
 pub const EVERY: Duration = Duration::from_millis(500);
 
 /// The longest line, and the most that is read of the file.
-const MOST: usize = 10_000;
+const MOST: usize = super::LONGEST;
 
 /// If a pipe or a socket has room at all, it takes as much without waiting.
 const PIECE: usize = 4096;

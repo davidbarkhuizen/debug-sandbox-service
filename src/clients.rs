@@ -34,28 +34,17 @@ impl Place {
     /// By the environment: systemd sets `RUNTIME_DIRECTORY` for the unit of the
     /// system, and `XDG_RUNTIME_DIR` is there for the programs of a user.
     pub fn find() -> io::Result<Place> {
-        let path = |name| std::env::var_os(name).filter(|path| !path.is_empty());
-        if let Some(folder) = path("RUNTIME_DIRECTORY") {
+        let system = std::env::var_os("RUNTIME_DIRECTORY").filter(|path| !path.is_empty());
+        if let Some(folder) = system {
             return Place::of_system(Path::new(&folder), GROUP);
         }
-        let folder = path("XDG_RUNTIME_DIR").ok_or_else(|| {
-            io::Error::other("XDG_RUNTIME_DIR is not set, so no client could find the service")
-        })?;
-        Place::of_user(Path::new(&folder))
+        Place::of_user(&runtime_of_user()?)
     }
 
     /// The place of the common interface: only this user can read it.
     pub fn of_user(runtime: &Path) -> io::Result<Place> {
-        let parent = open(runtime, FOLDER, Mode::empty()).map_err(|error| at(runtime, error))?;
-        let path: PathBuf = runtime.join("tool-servers");
-        match mkdirat(&parent, "tool-servers", Mode::RWXU) {
-            Ok(()) | Err(Errno::EXIST) => {}
-            Err(error) => return Err(at(&path, error)),
-        }
-        let folder = open_own(&parent, "tool-servers")
-            .map_err(|_| at(&path, "this has to be a folder of yours, with mode 700"))?;
         Ok(Place {
-            folder,
+            folder: folder_of_user(runtime)?,
             name: format!("{NAME}.json"),
             group: None,
         })
@@ -108,6 +97,26 @@ impl Place {
             content,
         })
     }
+}
+
+/// By `XDG_RUNTIME_DIR`, which is there for the programs of a user.
+pub(crate) fn runtime_of_user() -> io::Result<PathBuf> {
+    let path = std::env::var_os("XDG_RUNTIME_DIR").filter(|path| !path.is_empty());
+    path.map(PathBuf::from).ok_or_else(|| {
+        io::Error::other("XDG_RUNTIME_DIR is not set, so no client could find the service")
+    })
+}
+
+/// The folder of the common interface. It is made if it is missing.
+pub(crate) fn folder_of_user(runtime: &Path) -> io::Result<OwnedFd> {
+    let parent = open(runtime, FOLDER, Mode::empty()).map_err(|error| at(runtime, error))?;
+    let path = runtime.join("tool-servers");
+    match mkdirat(&parent, "tool-servers", Mode::RWXU) {
+        Ok(()) | Err(Errno::EXIST) => {}
+        Err(error) => return Err(at(&path, error)),
+    }
+    open_own(&parent, "tool-servers")
+        .map_err(|_| at(&path, "this has to be a folder of yours, with mode 700"))
 }
 
 /// The file is deleted when this is dropped.
