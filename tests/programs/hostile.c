@@ -28,6 +28,8 @@
 #include <sys/syscall.h>
 #include <sys/uio.h>
 #include <sys/un.h>
+#include <sys/wait.h>
+#include <time.h>
 #include <unistd.h>
 
 static int say(int failed) {
@@ -342,6 +344,69 @@ static int flood(const char *folder) {
     return 0;
 }
 
+/* Takes so many millions of bytes, and really uses them. 0 is without end. */
+static int eat(long millions) {
+    for (long done = 0; millions == 0 || done < millions; done++) {
+        char *more = malloc(1000000);
+        if (!more) return say(1);
+        for (long at = 0; at < 1000000; at += 1024) more[at] = 1;
+    }
+    return say(0);
+}
+
+/* So many children, and each takes so much and keeps it for a second. */
+static int eat_together(int children, long millions) {
+    for (int i = 0; i < children; i++)
+        if (fork() == 0) {
+            eat(millions);
+            sleep(1);
+            _exit(0);
+        }
+    int bad = 0;
+    for (int status; wait(&status) > 0;) bad += status != 0;
+    printf("%d of %d did not end well\n", bad, children);
+    return 0;
+}
+
+/* As many children as there may be. */
+static int children(void) {
+    int count = 0;
+    for (; count < 100000; count++) {
+        pid_t child = fork();
+        if (child < 0) break;
+        if (child == 0) {
+            sleep(60);
+            _exit(0);
+        }
+    }
+    printf("%d %s\n", count, strerrorname_np(errno));
+    return 0;
+}
+
+/* Each starts more, without end. */
+static void bomb(void) {
+    for (;;) fork();
+}
+
+/* So many children calculate for a second. Says how many hundredths of a second
+ * of a processor they got together. */
+static int spin(int children) {
+    struct timespec start, now;
+    clock_gettime(CLOCK_MONOTONIC, &start);
+    for (int i = 0; i < children; i++)
+        if (fork() == 0) {
+            do clock_gettime(CLOCK_MONOTONIC, &now);
+            while (now.tv_sec - start.tv_sec + (now.tv_nsec - start.tv_nsec) / 1e9 < 1);
+            _exit(0);
+        }
+    while (wait(0) > 0);
+    struct rusage used;
+    getrusage(RUSAGE_CHILDREN, &used);
+    printf("%ld\n", (used.ru_utime.tv_sec + used.ru_stime.tv_sec) * 100 +
+                        (used.ru_utime.tv_usec + used.ru_stime.tv_usec) / 10000);
+    return 0;
+}
+
 /* A child in a session of its own that ignores all signals it can, and keeps
  * the output open. */
 static int linger(void) {
@@ -403,6 +468,11 @@ int main(int count, char **args) {
     if (!strcmp(what, "make")) return make(a, b, count > 4 ? args[4] : "");
     if (!strcmp(what, "make-and-fail")) return make(a, b, "text"), 3;
     if (!strcmp(what, "flood")) return flood(a);
+    if (!strcmp(what, "eat")) return eat(atol(a));
+    if (!strcmp(what, "eat-together")) return eat_together(atoi(a), atol(b));
+    if (!strcmp(what, "children")) return children();
+    if (!strcmp(what, "bomb")) return bomb(), 0;
+    if (!strcmp(what, "spin")) return spin(atoi(a));
     printf("unknown\n");
     return 2;
 }

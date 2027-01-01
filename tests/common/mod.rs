@@ -4,8 +4,10 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::OnceLock;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
+use debug_sandbox_service::sandbox::groups::{Groups, Limits};
 use debug_sandbox_service::sandbox::{BWRAP, Order, Outcome, Sandbox, Spawner};
 use tempfile::TempDir;
 
@@ -76,17 +78,31 @@ pub fn hostile() -> &'static Path {
 pub struct Place {
     pub spawner: Spawner,
     pub work: TempDir,
+    /// The control group of this service.
+    pub group: PathBuf,
 }
 
 impl Place {
-    /// `None` if this machine has no `bwrap` or `cc`.
+    /// `None` if this machine has no `bwrap` or `cc`, or if the tests were not
+    /// started by `tests/run.sh`.
     pub fn new() -> Option<Place> {
+        Place::with(all_together())
+    }
+
+    /// With limits for all sandboxes together.
+    pub fn with(limits: Limits) -> Option<Place> {
         program("bwrap")?;
         program("cc")?;
+        let groups = groups(limits)?;
+        let group = groups.path().to_owned();
+        let spawner = spawner_with(Path::new(BWRAP), groups);
         let work = folder();
         std::fs::copy(hostile(), work.path().join("hostile")).expect("a copy");
-        let spawner = spawner_with(Path::new(BWRAP));
-        Some(Place { spawner, work })
+        Some(Place {
+            spawner,
+            work,
+            group,
+        })
     }
 
     pub fn order(&self, program: &str, arguments: &[&str]) -> Order {
@@ -95,6 +111,7 @@ impl Place {
             program: program.into(),
             arguments: arguments.iter().map(Into::into).collect(),
             environment: Vec::new(),
+            limits: Limits::ONE,
             build: None,
         }
     }
@@ -122,9 +139,29 @@ impl Place {
     }
 }
 
-pub fn spawner_with(bwrap: &Path) -> Spawner {
+/// As much as the machine has: the tests have small limits for single sandboxes.
+pub fn all_together() -> Limits {
+    Limits::of_machine().expect("the machine")
+}
+
+pub fn spawner_with(bwrap: &Path, groups: Groups) -> Spawner {
     let starter = Path::new(env!("CARGO_BIN_EXE_debug-sandbox-service"));
-    Spawner::new(bwrap, starter).expect("a thread")
+    Spawner::new(bwrap, starter, groups).expect("a thread")
+}
+
+/// A group for one test. Only `tests/run.sh` and CI start the tests so that
+/// there can be one.
+pub fn groups(limits: Limits) -> Option<Groups> {
+    static NEXT: AtomicU32 = AtomicU32::new(0);
+    let number = NEXT.fetch_add(1, Ordering::Relaxed);
+    match Groups::new(&format!("test-{number}"), limits) {
+        Ok(groups) => Some(groups),
+        Err(error) => {
+            assert!(std::env::var_os("NEEDS_GROUPS").is_none(), "{error}");
+            eprintln!("SKIPPED: use tests/run.sh, as {error}");
+            None
+        }
+    }
 }
 
 /// Not in the home, whose name could be read in the sandbox.

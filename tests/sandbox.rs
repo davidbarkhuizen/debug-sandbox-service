@@ -17,7 +17,7 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use common::{Place, Tried, folder, hostile, outside, spawner_with, text};
+use common::{Place, Tried, all_together, folder, groups, hostile, outside, spawner_with, text};
 use debug_sandbox_service::sandbox::{BWRAP, Ended, Error};
 
 #[test]
@@ -355,7 +355,10 @@ fn without_a_sandbox_nothing_starts() {
     // This path is the same inside and outside, so a program that was started
     // without a sandbox would leave the file.
     let mut order = place.order(text(hostile()), &["create", text(&mark)]);
-    let missing = spawner_with(Path::new("/nonexistent/bwrap"));
+    let missing = spawner_with(
+        Path::new("/nonexistent/bwrap"),
+        groups(all_together()).expect("a group"),
+    );
     assert!(matches!(missing.start(order.clone()), Err(Error::Missing)));
 
     // `bwrap` is there and refuses: the folder is missing.

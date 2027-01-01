@@ -5,6 +5,7 @@
 
 mod bwrap;
 mod channel;
+pub mod groups;
 mod spawn;
 pub mod starter;
 
@@ -13,7 +14,8 @@ use std::fs::File;
 use std::io::{self, PipeReader, PipeWriter, Read, Write};
 use std::os::fd::OwnedFd;
 use std::path::PathBuf;
-use std::process::{Child, ExitStatus};
+use std::process::Child;
+use std::sync::mpsc::Sender;
 use std::time::{Duration, Instant};
 
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
@@ -21,6 +23,8 @@ use rustix::fs::{OFlags, fcntl_setfl};
 
 pub use channel::{LARGEST, NoFile, Reason};
 use channel::{Received, Report, receive_report};
+use groups::{Group, Limits};
+use spawn::Message;
 pub use spawn::Spawner;
 
 /// The program that makes the sandbox.
@@ -31,6 +35,10 @@ pub const KEPT: usize = 1_000_000;
 
 /// How long the output is still read when all that wrote it has been ended.
 const REST: Duration = Duration::from_secs(2);
+
+/// How long the end of a sandbox is waited for. After that, the thread that
+/// starts programs goes on trying.
+const END: Duration = Duration::from_secs(2);
 
 /// What is to run in a sandbox of its own.
 #[derive(Debug, Clone)]
@@ -44,6 +52,8 @@ pub struct Order {
     pub arguments: Vec<OsString>,
     /// The program gets these and `PATH`, and nothing else.
     pub environment: Vec<(OsString, OsString)>,
+    /// For all processes of the sandbox together.
+    pub limits: Limits,
     /// For a program that builds.
     pub build: Option<Build>,
 }
@@ -97,8 +107,16 @@ pub enum Ended {
     /// Its time was over.
     Timeout,
     NotStarted(Reason),
+    /// It was ended, as a limit was reached.
+    Limit(Limit),
     /// It is not known. The program has probably ended the starter.
     StarterLost,
+}
+
+/// A limit that can end a program.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Limit {
+    Memory,
 }
 
 /// What a program did. All of it is untrusted.
@@ -137,7 +155,10 @@ pub type Files = (PipeWriter, PipeReader, PipeReader);
 /// this is dropped.
 #[derive(Debug)]
 pub struct Sandbox {
-    child: Child,
+    /// `None` once it is over.
+    processes: Option<Processes>,
+    /// To whom they are left if they do not end at once.
+    spawner: Sender<Message>,
     channel: OwnedFd,
     /// What `bwrap` and the starter say. A program can write there too.
     messages: PipeReader,
@@ -192,8 +213,20 @@ impl Sandbox {
         // No report can claim more than really went by.
         let duration = duration.unwrap_or(Duration::MAX).min(start.elapsed());
 
+        // To be asked now: the group is gone afterwards.
+        let used_up = self
+            .processes
+            .as_ref()
+            .is_some_and(|all| all.group.memory_was_used_up());
+        // The kernel ends the program, and seldom the starter.
+        let ended = match ended {
+            Ended::Signal(9) | Ended::StarterLost if used_up => Ended::Limit(Limit::Memory),
+            other => other,
+        };
+
         // A child can hold the output open for ever, so it does not decide.
-        self.end().map_err(Error::Failed)?;
+        // If the kernel cannot end it now, the answer does not wait for that.
+        let _ = self.end();
         let rest = Instant::now();
         while let Some(left) = REST.checked_sub(rest.elapsed())
             && !pipes.are_over()
@@ -229,12 +262,20 @@ impl Sandbox {
         self.files.take()
     }
 
-    /// Ends all that runs inside.
-    pub fn end(&mut self) -> io::Result<ExitStatus> {
-        // The kernel then ends the first process inside, as it follows its
-        // parent, and with that one all others.
-        self.child.kill()?;
-        self.child.wait()
+    /// Ends all that runs inside, and waits until it is gone. An error says that
+    /// something cannot be ended now. It is tried again when this is dropped.
+    pub fn end(&mut self) -> io::Result<()> {
+        let start = Instant::now();
+        while let Some(processes) = &mut self.processes {
+            if processes.try_end() {
+                self.processes = None;
+            } else if start.elapsed() > END {
+                return Err(io::ErrorKind::TimedOut.into());
+            } else {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        }
+        Ok(())
     }
 
     /// Why there is no sandbox.
@@ -251,8 +292,33 @@ impl Sandbox {
 
 impl Drop for Sandbox {
     fn drop(&mut self) {
-        // It fails only if the sandbox is over already.
-        let _ = self.end();
+        // This does not wait. It is often done by who has others to answer.
+        if let Some(mut processes) = self.processes.take()
+            && !processes.try_end()
+        {
+            // It fails only if the service is ending, and that ends all.
+            let _ = self.spawner.send(Message::Left(processes));
+        }
+    }
+}
+
+/// All processes of a sandbox.
+#[derive(Debug)]
+struct Processes {
+    /// `bwrap`, or this service on the way to become it.
+    child: Child,
+    group: Group,
+}
+
+impl Processes {
+    /// Ends all, and says whether all are gone. Does not wait.
+    fn try_end(&mut self) -> bool {
+        // At first, it may not be in the group yet. It fails only if it is over.
+        let _ = self.child.kill();
+        let empty = self.group.try_end();
+        // So that the kernel forgets it.
+        let over = !matches!(self.child.try_wait(), Ok(None));
+        empty && over
     }
 }
 

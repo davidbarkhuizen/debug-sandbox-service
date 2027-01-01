@@ -93,6 +93,7 @@ mod tests {
     use std::path::PathBuf;
 
     use super::*;
+    use crate::sandbox::groups::Limits;
 
     fn with_folder(work: &[u8]) -> Result<Vec<u8>, Error> {
         let order = Order {
@@ -100,6 +101,7 @@ mod tests {
             program: "/work/seven".into(),
             arguments: Vec::new(),
             environment: Vec::new(),
+            limits: Limits::ONE,
             build: None,
         };
         arguments(&order, 5)
