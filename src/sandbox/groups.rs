@@ -150,9 +150,18 @@ impl Group {
 
     /// Whether something was ended as there was no more memory.
     pub fn memory_was_used_up(&self) -> bool {
-        fs::read_to_string(self.path.join("memory.events"))
+        self.has_event("memory.events", "oom_kill")
+    }
+
+    /// Whether a process or thread could not be started, as there were too many.
+    pub fn processes_were_used_up(&self) -> bool {
+        self.has_event("pids.events", "max")
+    }
+
+    fn has_event(&self, file: &str, name: &str) -> bool {
+        fs::read_to_string(self.path.join(file))
             .ok()
-            .and_then(|events| count(&events, "oom_kill"))
+            .and_then(|events| count(&events, name))
             .is_some_and(|times| times > 0)
     }
 }

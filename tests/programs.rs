@@ -34,7 +34,12 @@ fn the_service_says_its_version() {
 
 #[test]
 fn an_unknown_command_is_an_error() {
-    for arguments in [&[][..], &["serve"], &["--version", "more"]] {
+    for arguments in [
+        &[][..],
+        &["unknown"],
+        &["serve", "more"],
+        &["--version", "more"],
+    ] {
         let output = service(arguments);
         assert_eq!(output.status.code(), Some(2), "{arguments:?}");
         assert!(output.stdout.is_empty());

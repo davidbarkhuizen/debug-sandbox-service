@@ -130,10 +130,16 @@ static int try_files(const char *process) {
     return 0;
 }
 
-/* Takes this many millions of bytes for a new file. */
+/* Takes this many millions of bytes for new files of 5 million each, as one file
+ * has a limit of its own. */
 static int try_room(const char *path, int millions) {
-    int file = open(path, O_CREAT | O_WRONLY, 0600);
-    return say(file < 0 || fallocate(file, 0, 0, millions * 1000000L));
+    char name[300];
+    for (int done = 0; done < millions; done += 5) {
+        snprintf(name, sizeof name, "%s%d", path, done);
+        int file = open(name, O_CREAT | O_WRONLY, 0600);
+        if (file < 0 || fallocate(file, 0, 0, 5000000)) return say(1);
+    }
+    return say(0);
 }
 
 static int try_namespace(const char *name) {
@@ -223,6 +229,30 @@ static int noise(long size) {
     memset(text, 'x', sizeof text);
     for (long done = 0; size == 0 || done < size; done += sizeof text)
         if (write(1, text, sizeof text) < 0) return 1;
+    return 0;
+}
+
+/* So many bytes, by turns to the output and the errors. */
+static int noise_both(long size) {
+    static char text[1000];
+    memset(text, 'x', sizeof text);
+    for (long done = 0; done < size; done += sizeof text)
+        if (write(1 + done / 1000 % 2, text, sizeof text) < 0) return 1;
+    return 0;
+}
+
+/* One file without end. Says how large it got, if it is not ended for that. */
+static int grow(const char *path, int ignore) {
+    static char text[65536];
+    if (ignore) {
+        struct rlimit more = {RLIM_INFINITY, RLIM_INFINITY};
+        signal(SIGXFSZ, SIG_IGN);
+        if (!setrlimit(RLIMIT_FSIZE, &more)) return say(0);
+    }
+    int file = open(path, O_CREAT | O_WRONLY, 0600);
+    while (write(file, text, sizeof text) > 0);
+    int error = errno;
+    printf("%ld %s\n", (long)lseek(file, 0, SEEK_CUR), strerrorname_np(error));
     return 0;
 }
 
@@ -460,6 +490,8 @@ int main(int count, char **args) {
     if (!strcmp(what, "crash-loudly")) return crash_loudly(), 0;
     if (!strcmp(what, "exit")) return atoi(a);
     if (!strcmp(what, "noise")) return noise(atol(a));
+    if (!strcmp(what, "noise-both")) return noise_both(atol(a));
+    if (!strcmp(what, "grow")) return grow(a, !strcmp(b, "on"));
     if (!strcmp(what, "leave")) return leave();
     if (!strcmp(what, "close")) return close_output();
     if (!strcmp(what, "copy")) return copy_input();

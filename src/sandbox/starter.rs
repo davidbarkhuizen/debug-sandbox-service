@@ -79,6 +79,16 @@ fn serve() -> io::Result<()> {
             maximum: least,
         },
     )?;
+    // A program that goes on writing gets `SIGXFSZ`, or an error if it ignores
+    // that. It cannot raise the limit again.
+    let most = Some(LARGEST.into());
+    setrlimit(
+        Resource::Fsize,
+        Rlimit {
+            current: most,
+            maximum: most,
+        },
+    )?;
     send_report(&channel, Report::Here)?;
 
     let (task, [input, output, errors, file]) = receive_task(&channel)?;

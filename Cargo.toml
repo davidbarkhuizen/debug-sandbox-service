@@ -14,6 +14,8 @@ publish = false
 close_fds = "0.3.2"
 # System calls without `unsafe` and without a part in C.
 rustix = { version = "1.1", features = ["event", "fs", "net", "param", "process", "rand"] }
+# `SIGTERM`, which needs `unsafe` as well.
+signal-hook = "0.4"
 
 [dev-dependencies]
 tempfile = "3.27"

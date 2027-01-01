@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 
 use common::{PATIENCE, Place, Tried, all_together, text};
 use debug_sandbox_service::sandbox::groups::{Groups, Limits};
-use debug_sandbox_service::sandbox::{Build, Ended, Error, Limit, Outcome};
+use debug_sandbox_service::sandbox::{Build, Ended, Error, KEPT, LARGEST, Limit, Outcome};
 
 const SECOND: Duration = Duration::from_secs(1);
 
@@ -73,10 +73,12 @@ fn memory_has_a_limit() {
         let tried = Tried::new("eat-together", &outcome.output);
         assert!(!tried.0.ends_with("0 of 4 did not end well\n"), "{tried:?}");
         assert_eq!(outcome.ended, Ended::Exit(0));
+        assert_eq!(outcome.reached, [Limit::Memory]);
     }
     let outcome = run(&place, limits(200), &["eat-together", "4", "30"]);
     let tried = Tried::new("eat-together", &outcome.output);
     assert!(tried.0.ends_with("0 of 4 did not end well\n"), "{tried:?}");
+    assert_eq!(outcome.reached, []);
 }
 
 /// Otherwise the kernel can end the starter, or a program before its children,
@@ -134,13 +136,23 @@ fn processes_have_a_limit() {
     // With the program itself, these are 64.
     assert_eq!(Tried::new("children", &outcome.output).0, "63 EAGAIN\n");
     assert_eq!(outcome.ended, Ended::Exit(0));
+    assert_eq!(outcome.reached, [Limit::Processes]);
+    // Just as many as there may be.
+    let outcome = run(&place, limits(200), &["spin", "63"]);
+    assert_eq!((outcome.ended, outcome.reached), (Ended::Exit(0), vec![]));
     soon("all children are gone", || groups_in(&place) == 0);
 }
 
 #[test]
 fn others_are_answered_while_one_takes_all() {
     let Some(place) = Place::new() else { return };
-    for hostile in [&["bomb"][..], &["eat", "0"], &["spin", "60"]] {
+    for hostile in [
+        &["bomb"][..],
+        &["eat", "0"],
+        &["spin", "60"],
+        &["noise", "0"],
+        &["grow", "/tmp/file", ""],
+    ] {
         thread::scope(|scope| {
             let bad = scope.spawn(|| {
                 let mut order = place.order("/work/hostile", hostile);
@@ -158,7 +170,7 @@ fn others_are_answered_while_one_takes_all() {
             }
             let outcome = bad.join().expect("a result");
             Tried::new(hostile[0], &outcome.output);
-            println!("{hostile:?}: {:?}", outcome.ended);
+            println!("{hostile:?}: {:?}, {:?}", outcome.ended, outcome.reached);
         });
         soon("all are gone", || groups_in(&place) == 0);
     }
@@ -359,4 +371,57 @@ fn the_service_gets_its_turn_first() {
     let own = own.trim_end().strip_prefix("0::/").expect("version 2");
     let own = weight(&Path::new("/sys/fs/cgroup").join(own));
     assert_eq!(own, 10 * weight(&place.group));
+}
+
+#[test]
+fn output_has_a_limit() {
+    let Some(place) = Place::new() else { return };
+    let start = Instant::now();
+    let outcome = place.run(&["noise", "0"]);
+    Tried::new("noise", &outcome.output);
+    assert_eq!(outcome.ended, Ended::Limit(Limit::Output));
+    assert_eq!(outcome.output.len(), KEPT);
+    assert_eq!(outcome.reached, []);
+    assert!(start.elapsed() < 5 * SECOND);
+
+    // Both together.
+    let size = |outcome: &Outcome| outcome.output.len() + outcome.errors.len();
+    let outcome = place.run(&["noise-both", "3000000"]);
+    assert_eq!(outcome.ended, Ended::Limit(Limit::Output));
+    assert_eq!(size(&outcome), KEPT);
+    assert!(outcome.output.len() > KEPT / 4 && outcome.errors.len() > KEPT / 4);
+
+    let first = "RAN noise-both\n".len();
+    let outcome = place.run(&["noise-both", &(KEPT - 1000).to_string()]);
+    assert_eq!(outcome.ended, Ended::Exit(0));
+    assert_eq!(size(&outcome), KEPT - 1000 + first);
+    assert_eq!(outcome.reached, []);
+
+    // So little over it that the program can end by itself before that is seen.
+    for _ in 0..10 {
+        let outcome = place.run(&["noise-both", &KEPT.to_string()]);
+        assert_eq!(size(&outcome), KEPT);
+        match outcome.ended {
+            Ended::Limit(Limit::Output) => assert_eq!(outcome.reached, []),
+            Ended::Exit(0) => assert_eq!(outcome.reached, [Limit::Output]),
+            other => panic!("{other:?}"),
+        }
+    }
+}
+
+#[test]
+fn a_file_has_a_limit() {
+    let Some(place) = Place::new() else { return };
+    for path in ["/tmp/file", "/dev/shm/file"] {
+        let outcome = place.run(&["grow", path, ""]);
+        assert_eq!(Tried::new("grow", &outcome.output).0, "", "{path}");
+        assert_eq!(outcome.ended, Ended::Limit(Limit::FileSize), "{path}");
+
+        // One that ignores the signal cannot write more either, and cannot raise
+        // the limit.
+        let outcome = place.run(&["grow", path, "on"]);
+        let tried = Tried::new("grow", &outcome.output);
+        assert_eq!(tried.0, format!("{LARGEST} EFBIG\n"), "{path}");
+        assert_eq!(outcome.ended, Ended::Exit(0));
+    }
 }

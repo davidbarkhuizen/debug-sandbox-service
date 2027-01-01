@@ -30,7 +30,7 @@ pub use spawn::Spawner;
 /// The program that makes the sandbox.
 pub const BWRAP: &str = "/usr/bin/bwrap";
 
-/// How much of the output and of the errors is kept, each.
+/// How much a program can write as output and errors, together. Then it is ended.
 pub const KEPT: usize = 1_000_000;
 
 /// How long the output is still read when all that wrote it has been ended.
@@ -113,39 +113,35 @@ pub enum Ended {
     StarterLost,
 }
 
-/// A limit that can end a program.
+/// The signal for a file that is larger than [`LARGEST`]. A program can send it
+/// to itself, and then the limit is named as well.
+const SIGXFSZ: u8 = 25;
+
+/// A limit, but that for the time: see [`Ended::Timeout`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Limit {
     Memory,
+    /// Ends no program: it cannot start more, and goes on.
+    Processes,
+    Output,
+    FileSize,
 }
 
 /// What a program did. All of it is untrusted.
 #[derive(Debug)]
 pub struct Outcome {
     pub ended: Ended,
-    /// At most [`KEPT`] bytes, from the beginning.
+    /// The limits that were reached, and did not end the program. A file that is
+    /// too large is not seen if the program ignores the signal, or if a child
+    /// wrote it.
+    pub reached: Vec<Limit>,
+    /// With `errors` at most [`KEPT`] bytes, from the beginning.
     pub output: Vec<u8>,
     pub errors: Vec<u8>,
     /// What was built. `None` if nothing was wanted, or if the program did not
     /// end with 0.
     pub file: Option<Result<Vec<u8>, NoFile>>,
-    /// Whether some of the output or errors was left out.
-    pub cut: bool,
     pub duration: Duration,
-}
-
-impl Outcome {
-    /// The starter said something that is not so.
-    fn lost(pipes: Pipes<'_>, duration: Duration) -> Outcome {
-        Outcome {
-            ended: Ended::StarterLost,
-            output: pipes.output.kept,
-            errors: pipes.errors.kept,
-            file: None,
-            cut: pipes.output.cut || pipes.errors.cut,
-            duration,
-        }
-    }
 }
 
 /// The service's ends of a program's input, output and errors.
@@ -182,13 +178,14 @@ impl Sandbox {
             let Some(left) = time.checked_sub(start.elapsed()) else {
                 break (Ended::Timeout, None);
             };
-            if !pipes
+            pipes
                 .wait(Some(&self.channel), left)
-                .map_err(Error::Failed)?
-            {
-                continue;
-            }
+                .map_err(Error::Failed)?;
             match receive_report(&self.channel) {
+                // If there is a report, the program ended by itself before that.
+                Received::Nothing if pipes.is_cut() => {
+                    break (Ended::Limit(Limit::Output), None);
+                }
                 Received::Nothing => {}
                 Received::Report(Report::Here) if !here => here = true,
                 Received::Report(Report::Exit(code, time)) if here => {
@@ -214,13 +211,13 @@ impl Sandbox {
         let duration = duration.unwrap_or(Duration::MAX).min(start.elapsed());
 
         // To be asked now: the group is gone afterwards.
-        let used_up = self
-            .processes
-            .as_ref()
-            .is_some_and(|all| all.group.memory_was_used_up());
-        // The kernel ends the program, and seldom the starter.
-        let ended = match ended {
-            Ended::Signal(9) | Ended::StarterLost if used_up => Ended::Limit(Limit::Memory),
+        let group = self.processes.as_ref().map(|all| &all.group);
+        let memory = group.is_some_and(Group::memory_was_used_up);
+        let processes = group.is_some_and(Group::processes_were_used_up);
+        let mut ended = match ended {
+            // The kernel ends the program, and seldom the starter.
+            Ended::Signal(9) | Ended::StarterLost if memory => Ended::Limit(Limit::Memory),
+            Ended::Signal(SIGXFSZ) => Ended::Limit(Limit::FileSize),
             other => other,
         };
 
@@ -233,25 +230,35 @@ impl Sandbox {
         {
             pipes.wait(None, left).map_err(Error::Failed)?;
         }
+        let cut = pipes.is_cut();
         let file = match file {
-            Some(Ok(size)) if pipes.file.cut || pipes.file.kept.len() != size as usize => {
-                return Ok(Outcome::lost(pipes, duration));
+            Some(Ok(size)) if pipes.file.kept.len() == size as usize && !pipes.file.cut => {
+                Some(Ok(pipes.file.kept))
             }
-            Some(Ok(_)) => Some(Ok(std::mem::take(&mut pipes.file.kept))),
             Some(Err(reason)) => Some(Err(reason)),
-            None if self.wants_file && ended == Ended::Exit(0) => {
-                return Ok(Outcome::lost(pipes, duration));
+            None if !self.wants_file || ended != Ended::Exit(0) => None,
+            // The starter said something that is not so.
+            _ => {
+                ended = Ended::StarterLost;
+                None
             }
-            None => None,
         };
-        // A file counts only beside the end that it belongs to.
-        let file = file.filter(|_| ended == Ended::Exit(0));
+        let reached = [
+            (memory, Limit::Memory),
+            (processes, Limit::Processes),
+            (cut, Limit::Output),
+        ]
+        .into_iter()
+        .filter(|(is_so, limit)| *is_so && ended != Ended::Limit(*limit))
+        .map(|(_, limit)| limit)
+        .collect();
         Ok(Outcome {
-            file,
+            // A file counts only beside the end that it belongs to.
+            file: file.filter(|_| ended == Ended::Exit(0)),
             ended,
+            reached,
             output: pipes.output.kept,
             errors: pipes.errors.kept,
-            cut: pipes.output.cut || pipes.errors.cut,
             duration,
         })
     }
@@ -329,7 +336,10 @@ struct Pipes<'a> {
     input: Option<(File, &'a [u8])>,
     output: Kept,
     errors: Kept,
+    /// How much of the two may still come.
+    room: usize,
     file: Kept,
+    file_room: usize,
 }
 
 impl<'a> Pipes<'a> {
@@ -340,9 +350,11 @@ impl<'a> Pipes<'a> {
     ) -> io::Result<Pipes<'a>> {
         Ok(Pipes {
             input: Some((without_waiting(to.into())?, input)),
-            output: Kept::new(without_waiting(output.into())?, KEPT),
-            errors: Kept::new(without_waiting(errors.into())?, KEPT),
-            file: Kept::new(without_waiting(file.into())?, LARGEST as usize),
+            output: Kept::new(without_waiting(output.into())?),
+            errors: Kept::new(without_waiting(errors.into())?),
+            room: KEPT,
+            file: Kept::new(without_waiting(file.into())?),
+            file_room: LARGEST as usize,
         })
     }
 
@@ -352,9 +364,14 @@ impl<'a> Pipes<'a> {
             .all(|kept| kept.from.is_none())
     }
 
-    /// Waits until something can be done, and does it. Says whether there is
+    /// Whether some of the output or errors was left out.
+    fn is_cut(&self) -> bool {
+        self.output.cut || self.errors.cut
+    }
+
+    /// Waits until something can be done, and does it. Also ends if there is
     /// something on the channel.
-    fn wait(&mut self, channel: Option<&OwnedFd>, time: Duration) -> io::Result<bool> {
+    fn wait(&mut self, channel: Option<&OwnedFd>, time: Duration) -> io::Result<()> {
         let mut files = Vec::with_capacity(5);
         if let Some(channel) = channel {
             files.push(PollFd::new(channel, PollFlags::IN));
@@ -372,15 +389,14 @@ impl<'a> Pipes<'a> {
             Ok(_) | Err(rustix::io::Errno::INTR) => {}
             Err(error) => return Err(error.into()),
         }
-        let reported = channel.is_some() && !files[0].revents().is_empty();
         drop(files);
 
         // None of these waits, so it does no harm to try all.
-        self.output.read();
-        self.errors.read();
-        self.file.read();
+        self.output.read(&mut self.room);
+        self.errors.read(&mut self.room);
+        self.file.read(&mut self.file_room);
         self.write();
-        Ok(reported)
+        Ok(())
     }
 
     fn write(&mut self) {
@@ -403,21 +419,19 @@ struct Kept {
     /// `None` once it is over.
     from: Option<File>,
     kept: Vec<u8>,
-    most: usize,
     cut: bool,
 }
 
 impl Kept {
-    fn new(from: File, most: usize) -> Kept {
+    fn new(from: File) -> Kept {
         Kept {
             from: Some(from),
             kept: Vec::new(),
-            most,
             cut: false,
         }
     }
 
-    fn read(&mut self) {
+    fn read(&mut self, room: &mut usize) {
         let Some(from) = &mut self.from else {
             return;
         };
@@ -425,9 +439,10 @@ impl Kept {
         match from.read(&mut bytes) {
             Ok(0) => self.from = None,
             Ok(size) => {
-                let room = (self.most - self.kept.len()).min(size);
-                self.kept.extend_from_slice(&bytes[..room]);
-                self.cut |= room < size;
+                let fits = size.min(*room);
+                *room -= fits;
+                self.kept.extend_from_slice(&bytes[..fits]);
+                self.cut |= fits < size;
             }
             Err(error) if waits(&error) => {}
             Err(_) => self.from = None,

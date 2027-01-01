@@ -7,7 +7,7 @@ use std::path::Path;
 
 use common::{PATIENCE, Place, Tried, folder, outside, text};
 use debug_sandbox_service::files::{Folder, Home};
-use debug_sandbox_service::sandbox::{Build, Ended, Error, LARGEST, NoFile, Order, Outcome};
+use debug_sandbox_service::sandbox::{Build, Ended, Error, LARGEST, Limit, NoFile, Order, Outcome};
 
 /// A place with sources.
 struct Workshop {
@@ -106,9 +106,11 @@ fn a_file_has_a_size() {
     assert!(file.is_ok_and(|file| file.len() == LARGEST as usize));
     // One byte more, more than 32 bits, and as much as a file can have.
     for size in [u64::from(LARGEST) + 1, 1 << 33, i64::MAX as u64] {
-        let (tried, file) = shop.make("sparse", &size.to_string());
-        assert!(tried.found().is_some(), "{size}: {tried:?}");
-        assert_eq!(file, Err(NoFile::TooLarge), "{size}");
+        let size = size.to_string();
+        let arguments = ["make", "sparse", "/out/result", &size];
+        let outcome = shop.build("/work/hostile", &arguments);
+        assert_eq!(outcome.ended, Ended::Limit(Limit::FileSize), "{size}");
+        assert_eq!(outcome.file, None);
     }
 
     let outcome = shop.build("/work/hostile", &["flood", "/out"]);
