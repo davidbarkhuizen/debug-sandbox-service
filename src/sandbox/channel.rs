@@ -57,14 +57,17 @@ pub struct Task {
     pub program: OsString,
     pub arguments: Vec<OsString>,
     pub environment: Vec<(OsString, OsString)>,
+    /// The name of a file in `/out` that is wanted afterwards.
+    pub output: Option<OsString>,
 }
 
 impl Task {
-    /// The number of arguments, the program, the arguments, and names and
-    /// values, with a zero byte after each. `None` if one has such a byte.
+    /// The number of arguments, the output or nothing, the program, the
+    /// arguments, and names and values, with a zero byte after each. `None` if one has such a byte.
     pub fn to_bytes(&self) -> Option<Vec<u8>> {
         let count = self.arguments.len().to_string();
-        let mut texts = vec![OsStr::new(&count), &self.program];
+        let output = self.output.as_deref().unwrap_or_default();
+        let mut texts = vec![OsStr::new(&count), output, &self.program];
         texts.extend(self.arguments.iter().map(OsString::as_os_str));
         for (name, value) in &self.environment {
             texts.extend([name.as_os_str(), value.as_os_str()]);
@@ -86,6 +89,7 @@ impl Task {
             .split(|byte| *byte == 0)
             .map(|text| OsString::from_vec(text.to_vec()));
         let count: usize = texts.next()?.to_str()?.parse().ok()?;
+        let output = texts.next().filter(|name| !name.is_empty());
         let program = texts.next()?;
         let arguments: Vec<_> = texts.by_ref().take(count).collect();
         if arguments.len() != count {
@@ -99,17 +103,19 @@ impl Task {
             program,
             arguments,
             environment,
+            output,
         })
     }
 }
 
-/// Sends the task, with the input, output and errors of the program. The task
-/// is a file, as it can be longer than a message.
-pub fn send_task(channel: impl AsFd, task: &[u8], files: [BorrowedFd<'_>; 3]) -> io::Result<()> {
+/// Sends the task, with the input, output and errors of the program, and a pipe
+/// for the file that is wanted afterwards. The task is a file, as it can be
+/// longer than a message.
+pub fn send_task(channel: impl AsFd, task: &[u8], files: [BorrowedFd<'_>; 4]) -> io::Result<()> {
     let task = in_memory("task", task)?;
-    let [input, output, errors] = files;
-    let files = [task.as_fd(), input, output, errors];
-    let mut space = [MaybeUninit::uninit(); cmsg_space!(ScmRights(4))];
+    let [input, output, errors, file] = files;
+    let files = [task.as_fd(), input, output, errors, file];
+    let mut space = [MaybeUninit::uninit(); cmsg_space!(ScmRights(5))];
     let mut control = SendAncillaryBuffer::new(&mut space);
     control.push(SendAncillaryMessage::ScmRights(&files));
     let text = [IoSlice::new(b"task")];
@@ -118,8 +124,8 @@ pub fn send_task(channel: impl AsFd, task: &[u8], files: [BorrowedFd<'_>; 3]) ->
 }
 
 /// The starter's side of [`send_task`].
-pub fn receive_task(channel: impl AsFd) -> io::Result<(Task, [OwnedFd; 3])> {
-    let mut space = [MaybeUninit::uninit(); cmsg_space!(ScmRights(4))];
+pub fn receive_task(channel: impl AsFd) -> io::Result<(Task, [OwnedFd; 4])> {
+    let mut space = [MaybeUninit::uninit(); cmsg_space!(ScmRights(5))];
     let mut control = RecvAncillaryBuffer::new(&mut space);
     let mut text = [0; 8];
     recvmsg(
@@ -134,12 +140,12 @@ pub fn receive_task(channel: impl AsFd) -> io::Result<(Task, [OwnedFd; 3])> {
             files.extend(more);
         }
     }
-    let [task, input, output, errors] =
-        <[OwnedFd; 4]>::try_from(files).map_err(|_| io::ErrorKind::InvalidData)?;
+    let [task, input, output, errors, file] =
+        <[OwnedFd; 5]>::try_from(files).map_err(|_| io::ErrorKind::InvalidData)?;
     let mut bytes = Vec::new();
     File::from(task).read_to_end(&mut bytes)?;
     let task = Task::from_bytes(&bytes).ok_or(io::ErrorKind::InvalidData)?;
-    Ok((task, [input, output, errors]))
+    Ok((task, [input, output, errors, file]))
 }
 
 /// Why a program did not start.
@@ -153,6 +159,20 @@ pub enum Reason {
     Other,
 }
 
+/// The most that one file can have: 16 MB.
+pub const LARGEST: u32 = 16_000_000;
+
+/// Why the file that was wanted did not come.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NoFile {
+    Missing,
+    /// A link, a folder, a pipe, a socket or a device.
+    NotAFile,
+    /// More than [`LARGEST`].
+    TooLarge,
+    Unreadable,
+}
+
 /// What the starter says.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Report {
@@ -161,6 +181,9 @@ pub enum Report {
     Exit(u8, Duration),
     Signal(u8, Duration),
     NotStarted(Reason),
+    /// The whole file is in the pipe, with so many bytes. Comes before `Exit`.
+    File(u32),
+    NoFile(NoFile),
 }
 
 impl Report {
@@ -170,6 +193,8 @@ impl Report {
             Report::Exit(code, time) => format!("exit {code} {}", time.as_millis()),
             Report::Signal(number, time) => format!("signal {number} {}", time.as_millis()),
             Report::NotStarted(reason) => format!("not-started {reason:?}"),
+            Report::File(size) => format!("file {size}"),
+            Report::NoFile(reason) => format!("no-file {reason:?}"),
         }
     }
 
@@ -194,6 +219,23 @@ impl Report {
                     Reason::NotExecutable,
                     Reason::WrongFormat,
                     Reason::Other,
+                ]
+                .into_iter()
+                .find(|known| format!("{known:?}") == reason)?,
+            ),
+            ["file", size] => {
+                let size = size.parse().ok()?;
+                if size > LARGEST {
+                    return None;
+                }
+                Report::File(size)
+            }
+            ["no-file", reason] => Report::NoFile(
+                [
+                    NoFile::Missing,
+                    NoFile::NotAFile,
+                    NoFile::TooLarge,
+                    NoFile::Unreadable,
                 ]
                 .into_iter()
                 .find(|known| format!("{known:?}") == reason)?,
@@ -246,6 +288,8 @@ mod tests {
             Report::Exit(139, time),
             Report::Signal(11, time),
             Report::NotStarted(Reason::WrongFormat),
+            Report::File(LARGEST),
+            Report::NoFile(NoFile::NotAFile),
         ] {
             send_report(&there, report).expect("it is sent");
             assert_eq!(receive_report(&here), Received::Report(report));
@@ -283,6 +327,11 @@ mod tests {
             b"signal 65 1",
             b"not-started",
             b"not-started Nothing",
+            b"file",
+            b"file 16000001",
+            b"file -1",
+            b"no-file",
+            b"no-file Here",
             b"\xff\xfe",
             &long,
         ] {
@@ -297,11 +346,12 @@ mod tests {
             program: "/work/a b".into(),
             arguments: vec!["".into(), "$HOME '\n".into(), OsString::from_vec(vec![255])],
             environment: vec![("A".into(), "".into()), ("B".into(), "=\n".into())],
+            output: Some("seven.o".into()),
         };
         let bytes = task.to_bytes().expect("no zero byte");
         let (here, there) = pair().expect("a pair");
         let null = File::open("/dev/null").expect("it is there");
-        send_task(&here, &bytes, [null.as_fd(); 3]).expect("it is sent");
+        send_task(&here, &bytes, [null.as_fd(); 4]).expect("it is sent");
         let (received, _) = receive_task(&there).expect("a task");
         assert_eq!(received, task);
     }
@@ -312,6 +362,7 @@ mod tests {
             program: "a".into(),
             arguments: vec!["b".into()],
             environment: vec![("C".into(), "d".into())],
+            output: None,
         };
         let bytes = task.to_bytes().expect("no zero byte");
         for size in 0..bytes.len() {

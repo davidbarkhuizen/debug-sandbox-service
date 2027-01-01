@@ -95,6 +95,7 @@ impl Place {
             program: program.into(),
             arguments: arguments.iter().map(Into::into).collect(),
             environment: Vec::new(),
+            build: None,
         }
     }
 
