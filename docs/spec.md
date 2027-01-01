@@ -400,6 +400,7 @@ ssh-keygen -s host_ca -h -I sandbox-host -n NAME-OF-THE-MACHINE ssh_host_ed25519
 **An account only for this,** `sandbox-client`, with `/bin/sh`, without a password, and with no folder that it can write to. It needs the shell, as the SSH server runs `ForceCommand` by it: with `nologin`, that is refused [T]. `ForceCommand` keeps it from any other command. A certificate cannot say which port may be reached, so the SSH server does:
 
 ```
+HostCertificate /etc/ssh/ssh_host_ed25519_key-cert.pub
 TrustedUserCAKeys /etc/ssh/sandbox_user_ca.pub
 RevokedKeys /etc/ssh/sandbox_revoked
 Match User sandbox-client
@@ -418,7 +419,7 @@ Match User sandbox-client
     ForceCommand /usr/local/bin/debug-sandbox-service access
 ```
 
-With OpenSSH 10.2, a connection with such a certificate and configuration worked, on one machine. A plain key, another port, and a port in the other direction were refused [T]. `TrustedUserCAKeys` counts for the whole server, so the file of principals keeps these certificates to this account. `RevokedKeys` must exist, or nobody can log in with a key [T].
+With OpenSSH 10.2, a connection with such a certificate and configuration worked. `tests/logins.rs` takes these lines from here, and tries who is let in and what they can do. In CI they are a file in `/etc/ssh/sshd_config.d` [T]. `TrustedUserCAKeys` counts for the whole server, so the file of principals keeps these certificates to this account. `RevokedKeys` must exist, or nobody can log in with a key [T].
 
 **The two lines with `ClientAlive` are needed.** Without them, the SSH server did not notice a client that was silent, and its `access` went on [T, for 20 seconds]. With them, the server ends such a connection, here after about a minute.
 
