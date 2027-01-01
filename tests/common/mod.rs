@@ -26,6 +26,18 @@ pub fn program(name: &str) -> Option<PathBuf> {
     None
 }
 
+/// Whether Python has a package of the system. If not, it is as with [`program`].
+pub fn package(name: &str) -> bool {
+    let is_there = Path::new("/usr/lib/python3/dist-packages")
+        .join(name)
+        .exists();
+    if !is_there {
+        assert!(std::env::var_os("CI").is_none(), "{name} is not installed");
+        eprintln!("SKIPPED: Python has no {name}");
+    }
+    is_there
+}
+
 /// Tries of the hostile program that take all they can get of memory,
 /// processes, processors or room.
 const FLOODS: [&str; 10] = [

@@ -6,6 +6,8 @@ use std::time::Duration;
 use serde_json::{Map, Value, json};
 
 use super::arguments::{Argument, Kind};
+use super::check::CHECK_PYTHON_CODE;
+use super::pytest::RUN_PYTEST;
 use super::result::{add_output, ended, no_outcome, no_sandbox, notes};
 use super::stack;
 use super::table::{Answer, Tool, Toolbox, Work};
@@ -22,11 +24,13 @@ const LISTED: usize = 100;
 
 pub const PYTHON: Toolbox = Toolbox {
     name: "python",
-    purpose: "Run Python programs in a sandbox",
+    purpose: "Check, run and test Python programs in a sandbox",
     tools: &[
         PUT_PYTHON_FILES,
         WRITE_PYTHON_FILE,
+        CHECK_PYTHON_CODE,
         RUN_PYTHON,
+        RUN_PYTEST,
         LIST_PYTHON_PACKAGES,
     ],
 };
@@ -297,23 +301,44 @@ fn run_python(work: &mut Work) -> Result<Answer, Error> {
         _ => return Err(Error::invalid("give script_path or module, and not both")),
     }
     line.extend(given.texts("arguments"));
-    let environment = ENVIRONMENT
-        .into_iter()
-        .chain(given.pairs("environment_vars"));
-    let environment = environment.map(|(name, value)| (name.into(), value.into()));
+    let mut environment = environment();
+    let more = given.pairs("environment_vars").into_iter();
+    environment.extend(more.map(|(name, value)| (name.into(), value.into())));
     let time = Duration::from_secs(given.number("timeout_seconds").unwrap_or(30));
     let input = given.text("stdin").unwrap_or_default();
     let order = Order {
-        environment: environment.collect(),
+        environment,
         kind: sandbox::Kind::Tree,
         ..order(work.folder, &line)
     };
-    let mut outcome = run(work, order, input.as_bytes(), time)?;
+    let outcome = run(work, order, input.as_bytes(), time)?;
+    let why = String::from_utf8_lossy(&outcome.errors).into_owned();
+    let (mut fields, mut notes, outcome) = ran(work, outcome, &[]);
+    let places = "A script finds what is in its own folder, and module what is in the top folder";
+    notes.extend(explanation(&why, work.folder, places));
+    let text = add_output(&mut fields, &mut notes, &outcome.output, &outcome.errors);
+    Ok(Answer { text, notes })
+}
 
+/// For all programs of the client.
+pub(super) fn environment() -> Vec<(OsString, OsString)> {
+    let all = ENVIRONMENT.into_iter();
+    all.map(|(name, value)| (name.into(), value.into()))
+        .collect()
+}
+
+/// What there is to say of each program of the client, but for its output. The
+/// stack after a timeout is taken out of that, and has no frames under the paths
+/// in `hidden`.
+pub(super) fn ran(
+    work: &Work,
+    mut outcome: Outcome,
+    hidden: &[&str],
+) -> (Map<String, Value>, Vec<String>, Outcome) {
     let mut fields = ended(&outcome);
     let mut notes = notes(&outcome);
     if outcome.ended == Ended::Timeout {
-        let stack = stack::take(&outcome.errors);
+        let stack = stack::take(&outcome.errors, hidden);
         let frames = stack.map(|(frames, rest)| {
             outcome.errors = rest;
             frames
@@ -334,14 +359,12 @@ fn run_python(work: &mut Work) -> Result<Answer, Error> {
         Some(calls) => format!("{calls} calls ago"),
     };
     fields.insert("files_put".into(), put.into());
-    notes.extend(explanation(&outcome, work.folder));
-    let text = add_output(&mut fields, &mut notes, &outcome.output, &outcome.errors);
-    Ok(Answer { text, notes })
+    (fields, notes, outcome)
 }
 
-/// Explains an error that comes from the sandbox, or that is frequent.
-fn explanation(outcome: &Outcome, folder: &Folder) -> Option<String> {
-    let errors = String::from_utf8_lossy(&outcome.errors);
+/// Explains an error that comes from the sandbox, or that is frequent. `places`
+/// says where modules are looked for.
+pub(super) fn explanation(errors: &str, folder: &Folder, places: &str) -> Option<String> {
     // Helpers of Python can write more after the reason.
     let last = |begin: &str| errors.lines().rev().find(|line| line.starts_with(begin));
     if last("OSError: [Errno 27] File too large").is_some() {
@@ -361,10 +384,7 @@ fn explanation(outcome: &Outcome, folder: &Folder) -> Option<String> {
             .any(|part| part == name || part.strip_suffix(".py") == Some(name))
     });
     Some(if is_own {
-        format!(
-            "{name} is in the program, and was not found from there. A script finds what is in \
-             its own folder, and module what is in the top folder"
-        )
+        format!("{name} is in the program, and was not found from there. {places}")
     } else {
         format!(
             "there is no package {name} here, and none can be installed. list_python_packages \
@@ -406,7 +426,7 @@ fn list_python_packages(work: &mut Work) -> Result<Answer, Error> {
 }
 
 /// To run Python with these arguments.
-fn order(folder: &Folder, arguments: &[&str]) -> Order {
+pub(super) fn order(folder: &Folder, arguments: &[&str]) -> Order {
     Order {
         work: folder.path().to_owned(),
         program: PYTHON3.into(),
@@ -417,7 +437,12 @@ fn order(folder: &Folder, arguments: &[&str]) -> Order {
     }
 }
 
-fn run(work: &Work, order: Order, input: &[u8], time: Duration) -> Result<Outcome, Error> {
+pub(super) fn run(
+    work: &Work,
+    order: Order,
+    input: &[u8],
+    time: Duration,
+) -> Result<Outcome, Error> {
     let spawner = work.spawner.ok_or_else(no_sandbox)?;
     let sandbox = spawner.start(order).map_err(|error| no_outcome(&error))?;
     let outcome = sandbox
@@ -442,7 +467,7 @@ fn is_module(name: &str) -> bool {
     })
 }
 
-fn no_such_file(path: &str, folder: &Folder) -> Error {
+pub(super) fn no_such_file(path: &str, folder: &Folder) -> Error {
     let names: Vec<_> = folder.names().take(NAMED).collect();
     let more = if folder.names().count() > NAMED {
         ", and more"
@@ -456,7 +481,7 @@ fn no_such_file(path: &str, folder: &Folder) -> Error {
     Error::new(422, "no_such_file", format!("there is no {path}. {put}"))
 }
 
-fn wrong_path(what: &str) -> Error {
+pub(super) fn wrong_path(what: &str) -> Error {
     Error::invalid(format!(
         "{what} is not possible. Paths have at most 10 parts with / between them, each of 1 to \
          100 letters a to z, digits, dots, _ and -, beginning with a letter, a digit or _"

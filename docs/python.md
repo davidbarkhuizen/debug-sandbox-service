@@ -1,14 +1,16 @@
 # The Python tools
 
-The box `python`: "Run Python programs in a sandbox". [The rules for all tools](tools.md#2-rules-for-all) hold here too, and [the specification](spec.md) says what stands behind them. All examples are made up to show the form.
+The box `python`: "Check, run and test Python programs in a sandbox". [The rules for all tools](tools.md#2-rules-for-all) hold here too, and [the specification](spec.md) says what stands behind them. All examples are made up to show the form.
 
-**Being built.** Checking a program and running its tests come next, and later a live debugger.
+**Being built.** A live debugger comes later.
 
 | Tool | Files | `runs` | Longest, in seconds |
 |---|---|---|---|
 | [`put_python_files`](#put_python_files) | `files` | | 20 |
 | [`write_python_file`](#write_python_file) | | | 20 |
+| [`check_python_code`](#check_python_code) | | | 40 |
 | [`run_python`](#run_python) | | Yes | 130 |
+| [`run_pytest`](#run_pytest) | | Yes | 130 |
 | [`list_python_packages`](#list_python_packages) | | | 20 |
 
 ## The program folder
@@ -59,6 +61,30 @@ Writes a file that is not in the workspace, such as a small trial or its input.
 
 **Result:** as for `put_python_files`.
 
+## Checking
+
+### `check_python_code`
+
+Looks for mistakes without running anything: first Python's own compiler, then [pyflakes](https://github.com/PyCQA/pyflakes), which finds wrong names.
+
+| Argument | Type | Required | |
+|---|---|---|---|
+| `paths` | list of text | no | All `.py` files of the program |
+
+**Result:** `ok`, true if there is no `error`; `problems`, at most 100, the errors first, each with `path`, `line`, `severity` and `message`. `error` is what Python cannot compile. `warning` is all else: an undefined name, an import that is not used, and what the compiler warns of. `line` is null if it is not known.
+
+```json
+{"paths": ["shop/cart.py"]}
+```
+```json
+{"ok": true, "problems": [{"path": "shop/cart.py", "line": 9, "severity": "warning", "message": "undefined name 'totl'"}]}
+```
+
+- **Nothing of the program is run or imported.** Python compiles the files and throws the result away. It starts with `-I` and in another folder, so a file `json.py` of the program is not taken for the module that the check itself needs
+- **A file with the name of a module of Python,** such as `random.py`, gets a warning, if it is in the top folder. It is a frequent mistake: `import random` then finds the wrong one
+- **Source can be hostile to the compiler too,** so it is checked in a sandbox, with the same limits and 30 s. If Python does not survive a file, or if that takes too long, that is an `error` of this file. `notes` says how many files after it were not checked
+- `ok` does not mean that the program is right, or that the modules that it imports are there. The description says so
+
 ## Running
 
 ### `run_python`
@@ -103,6 +129,40 @@ An exception that nobody caught is in `stderr`, as Python writes it, with `exit_
 
 `notes` explains a missing package, a module that a script cannot find although it is in the program, and a file that is too large.
 
+### `run_pytest`
+
+Runs tests with [pytest](https://docs.pytest.org).
+
+| Argument | Type | Required | |
+|---|---|---|---|
+| `tests` | list of text | no | Files, folders, or names as pytest writes them: `tests/test_cart.py::test_total`. All |
+| `keyword` | text | no | Only tests whose names fit, as by `-k`. At most 1,000 characters |
+| `stop_at_first` | true or false | no | False |
+| `timeout_seconds` | whole number | no | 60, from 1 to 120, for all together |
+
+**Result:** the fields of `run_python`; `counts`: `passed`, `failed`, `errors`, `skipped`; `failures`, the first 20, each with `test`, `place`, `message` and `details`; `unfinished`, the test that was running when Python ended, or the file that was being imported. It is null if all came to their end.
+
+```json
+{"tests": ["tests"], "timeout_seconds": 10}
+```
+```json
+{"ended": "timeout", "exit_code": null, "signal": null, "duration_ms": 10210, "stdout": "F.", "stderr": "",
+ "counts": {"passed": 1, "failed": 1, "errors": 0, "skipped": 0},
+ "failures": [{"test": "tests/test_cart.py::test_total", "place": "shop/cart.py:2", "message": "IndexError: list index out of range",
+               "details": "tests/test_cart.py:7: in test_total\n    assert total([1, 2]) == 3\n…"}],
+ "unfinished": "tests/test_pages.py::test_last_page", "stopped_at": ["MainThread: shop/pages.py:17 in pages", "MainThread: tests/test_pages.py:5 in test_last_page"],
+ "files_left": [], "files_put": "1 call ago"}
+```
+
+- **A failed test is a result.** So is a file that cannot be imported, or a fixture that fails: these are `errors`. The other files still run
+- **How it counts:** as pytest does. One that was expected to fail and did is `skipped`, and one that was expected to fail and did not is `passed`. One that passes and then fails at its end is both `passed` and one of the `errors`
+- **`place`** is the last line of the program itself that ran, and not one of a library. `message` is the first line of the reason. `details` has at most 2,000 characters: the traceback from that first line of the program on, and what the test printed. Long ones lose their middle
+- **Each test is told as it ends,** by a small plugin of the service. So what was finished is known, also if a later test never ends, or ends Python by `os._exit`. `notes` says it if Python ended before pytest did, as its `exit_code` can be 0 then
+- **The results are only as honest as the program.** The tests run in the same process as pytest and the plugin, so a hostile one can write what it wants. Only `ended`, `exit_code`, `signal`, `limit` and `duration_ms` are known from outside. The description says so. The service reads at most 4 MB of what the plugin tells, in lines of at most 20,000 bytes
+- **How it is started:** as `run_python`, in `/work`, and with `/work` as the first place for imports. pytest itself is loaded before that, so a `json.py` of the program does not break it. `pytest.ini`, `conftest.py` and `pyproject.toml` of the program count. An option there that needs a plugin which is not installed is an error of pytest, in `stderr`
+- **`stdout`** has the short words of pytest, with its warnings. `stderr` says why it could not begin. `stopped_at` leaves out the lines of pytest
+- Other options are left out on purpose. Who needs one runs `module: "pytest"` by `run_python`, and reads its text
+
 ### `list_python_packages`
 
 No arguments. **Result:** `python`, such as `"3.14.4"`; `packages`, names as they are installed, with versions. At most 300.
@@ -122,6 +182,6 @@ Besides [those of all tools](tools.md#errors):
 | `code` | When |
 |---|---|
 | `invalid_request`, 400 | A path that is not possible, two files of the same name, or a path that would be a file and a folder |
-| `no_such_file`, 422 | `script_path` is not in the program. The message names what is |
-| `missing`, 424 | Python is not on the machine of the service, or the sandbox does not work |
+| `no_such_file`, 422 | `script_path`, or one of `paths` or `tests`, is not in the program. The message names what is |
+| `missing`, 424 | Python, pyflakes or pytest is not on the machine of the service, or the sandbox does not work. The message says which |
 | `too_large`, 413 | No room in the program folder, or a file that is too large |

@@ -52,7 +52,7 @@ pub fn arguments(order: &Order, starter: RawFd, filter: RawFd) -> Result<Vec<u8>
     list.add(["--symlink", "usr/bin", "/bin"])?;
     // `cc` is a link to it.
     list.add(["--ro-bind", "/etc/alternatives", "/etc/alternatives"])?;
-    if matches!(order.kind, Kind::Tree) {
+    if order.kind.is_tree() {
         // What is written goes into memory, which counts for the program, and is
         // gone with the sandbox. The folder itself is never written to.
         list.add([OsStr::new("--overlay-src"), order.work.as_os_str()])?;
@@ -92,7 +92,7 @@ pub fn arguments(order: &Order, starter: RawFd, filter: RawFd) -> Result<Vec<u8>
     list.add(["--perms", "0111", "--file", &starter.to_string(), STARTER])?;
 
     let start = match order.kind {
-        Kind::Tree => "/work",
+        Kind::Tree | Kind::Telling => "/work",
         Kind::Program | Kind::Build(_) => "/tmp",
     };
     list.add(["--remount-ro", "/", "--chdir", start])?;

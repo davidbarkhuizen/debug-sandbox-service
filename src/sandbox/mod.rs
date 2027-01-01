@@ -38,6 +38,9 @@ pub const BWRAP: &str = "/usr/bin/bwrap";
 /// How much a program can write as output and errors, together. Then it is ended.
 pub const KEPT: usize = 1_000_000;
 
+/// How much of a program of [`Kind::Telling`] is kept of what it tells.
+pub const TOLD: usize = 4_000_000;
+
 /// How long the output is still read when all that wrote it has been ended.
 const REST: Duration = Duration::from_secs(2);
 
@@ -45,7 +48,7 @@ const REST: Duration = Duration::from_secs(2);
 /// starts programs goes on trying.
 const END: Duration = Duration::from_secs(2);
 
-/// How long a program of [`Kind::Tree`] has after `SIGABRT`.
+/// How long a program that [`Kind::is_tree`] has after `SIGABRT`.
 const ASKED: Duration = Duration::from_secs(1);
 
 /// What is to run in a sandbox of its own.
@@ -76,6 +79,15 @@ pub enum Kind {
     /// in memory: what it wrote is gone afterwards, but for a list of it. If its
     /// time is over, it gets `SIGABRT`, and [`ASKED`] to say where it is.
     Tree,
+    /// As [`Kind::Tree`], but its standard input is a pipe to the service, into
+    /// which it writes: [`Outcome::told`]. It has no other input.
+    Telling,
+}
+
+impl Kind {
+    fn is_tree(&self) -> bool {
+        matches!(self, Kind::Tree | Kind::Telling)
+    }
 }
 
 /// What a program that builds has besides.
@@ -173,7 +185,10 @@ pub struct Outcome {
     /// What was built. `None` if nothing was wanted, or if the program did not
     /// end with 0.
     pub file: Option<Result<Vec<u8>, NoFile>>,
-    /// The first files of a [`Kind::Tree`] that are new or changed, and how many
+    /// What a [`Kind::Telling`] wrote to the service, and whether that is not all
+    /// of it: [`TOLD`].
+    pub told: (Vec<u8>, bool),
+    /// The first files of a tree that are new or changed, and how many
     /// there are. Nothing is known if the program did not end by itself.
     pub left: (Vec<Left>, u64),
     pub duration: Duration,
@@ -197,6 +212,8 @@ pub struct Sandbox {
     kind: Kind,
     /// Only the starter writes here.
     file: PipeReader,
+    /// For a program of [`Kind::Telling`].
+    told: Option<PipeReader>,
 }
 
 impl Sandbox {
@@ -216,7 +233,8 @@ impl Sandbox {
         let start = Instant::now();
         let files = self.take_files().ok_or(Error::Invalid)?;
         let file = self.file.try_clone().map_err(Error::Failed)?;
-        let mut pipes = Pipes::new(files, file, input).map_err(Error::Failed)?;
+        let told = self.told.take();
+        let mut pipes = Pipes::new(files, file, told, input).map_err(Error::Failed)?;
         let mut file = None;
         let mut here = false;
         // Whether the starter should ask the program where it is, and whether it did.
@@ -224,7 +242,7 @@ impl Sandbox {
         let (ended, duration) = loop {
             let all = if asks { time + ASKED } else { time };
             let Some(left) = all.checked_sub(start.elapsed()) else {
-                if matches!(self.kind, Kind::Tree) && here && !asks {
+                if self.kind.is_tree() && here && !asks {
                     asks = true;
                     // If that is not possible, there is nothing to wait for.
                     if send_abort(&self.channel).is_ok() {
@@ -311,8 +329,8 @@ impl Sandbox {
             }
         };
         let (file, left) = match (&self.kind, file) {
-            (Kind::Tree, Some(Ok(list))) => (None, left::read(&list)),
-            (Kind::Tree, _) => (None, (Vec::new(), 0)),
+            (Kind::Tree | Kind::Telling, Some(Ok(list))) => (None, left::read(&list)),
+            (Kind::Tree | Kind::Telling, _) => (None, (Vec::new(), 0)),
             // A file counts only beside the end that it belongs to.
             (_, file) => (file.filter(|_| ended == Ended::Exit(0)), (Vec::new(), 0)),
         };
@@ -327,6 +345,9 @@ impl Sandbox {
         .collect();
         Ok(Outcome {
             file,
+            told: pipes
+                .told
+                .map_or_else(Default::default, |told| (told.kept, told.cut)),
             left,
             ended,
             reached,
@@ -413,14 +434,18 @@ struct Pipes<'a> {
     room: usize,
     file: Kept,
     file_room: usize,
+    told: Option<Kept>,
+    told_room: usize,
 }
 
 impl<'a> Pipes<'a> {
     fn new(
         (to, output, errors): Files,
         file: PipeReader,
+        told: Option<PipeReader>,
         input: &'a [u8],
     ) -> io::Result<Pipes<'a>> {
+        let told = told.map(|told| without_waiting(told.into()));
         Ok(Pipes {
             input: Some((without_waiting(to.into())?, input)),
             output: Kept::new(without_waiting(output.into())?),
@@ -428,13 +453,19 @@ impl<'a> Pipes<'a> {
             room: KEPT,
             file: Kept::new(without_waiting(file.into())?),
             file_room: LARGEST as usize,
+            told: told.transpose()?.map(Kept::new),
+            told_room: TOLD,
         })
     }
 
     fn are_over(&self) -> bool {
+        self.all().all(|kept| kept.from.is_none())
+    }
+
+    fn all(&self) -> impl Iterator<Item = &Kept> {
         [&self.output, &self.errors, &self.file]
-            .iter()
-            .all(|kept| kept.from.is_none())
+            .into_iter()
+            .chain(&self.told)
     }
 
     /// Whether some of the output or errors was left out.
@@ -445,11 +476,11 @@ impl<'a> Pipes<'a> {
     /// Waits until something can be done, and does it. Also ends if there is
     /// something to read from one of the `others`.
     fn wait(&mut self, others: &[BorrowedFd], time: Duration) -> io::Result<()> {
-        let mut files = Vec::with_capacity(6);
+        let mut files = Vec::with_capacity(7);
         for other in others {
             files.push(PollFd::new(other, PollFlags::IN));
         }
-        for kept in [&self.output, &self.errors, &self.file] {
+        for kept in self.all() {
             if let Some(from) = &kept.from {
                 files.push(PollFd::new(from, PollFlags::IN));
             }
@@ -468,6 +499,9 @@ impl<'a> Pipes<'a> {
         self.output.read(&mut self.room);
         self.errors.read(&mut self.room);
         self.file.read(&mut self.file_room);
+        if let Some(told) = &mut self.told {
+            told.read(&mut self.told_room);
+        }
         self.write();
         Ok(())
     }

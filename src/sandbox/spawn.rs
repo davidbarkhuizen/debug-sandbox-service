@@ -152,12 +152,16 @@ impl Start {
         let (output, write) = io::pipe()?;
         let (errors, write_errors) = io::pipe()?;
         let (file, write_file) = io::pipe()?;
+        let (told, tell) = match order.kind {
+            Kind::Telling => io::pipe().map(|(told, tell)| (Some(told), Some(tell)))?,
+            _ => (None, None),
+        };
         // It waits in the socket until the starter takes it.
         send_task(
             &channel,
             task,
             [
-                read.as_fd(),
+                tell.as_ref().map_or(read.as_fd(), AsFd::as_fd),
                 write.as_fd(),
                 write_errors.as_fd(),
                 write_file.as_fd(),
@@ -207,6 +211,7 @@ impl Start {
             files: Some((input, output, errors)),
             kind: order.kind.clone(),
             file,
+            told,
         })
     }
 }
@@ -237,7 +242,7 @@ fn task(order: &Order) -> Result<Vec<u8>, Error> {
         wanted: match &order.kind {
             Kind::Program => Wanted::Nothing,
             Kind::Build(build) => Wanted::File(build.output.clone()),
-            Kind::Tree => Wanted::List,
+            Kind::Tree | Kind::Telling => Wanted::List,
         },
     };
     task.to_bytes().ok_or(Error::Invalid)

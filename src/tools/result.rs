@@ -204,6 +204,7 @@ mod tests {
             output: b"text".to_vec(),
             errors: Vec::new(),
             file: None,
+            told: (Vec::new(), false),
             left: (Vec::new(), 0),
             duration: Duration::from_millis(1234),
         }

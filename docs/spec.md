@@ -2,7 +2,7 @@
 
 A service to build, run and debug programs in a sandbox, over HTTP and later as an MCP server. Below, it is called **the service**.
 
-Proposed on 30 December 2026, approved in general by the owner, and revised after an independent review on the same day. Revised again on 31 December 2026 after a second review: it now has the common interface for tool servers, in place of one of its own ([section 16](#16-decisions-and-open-questions)). Corrected on 1 January 2027, when the work was planned. Being built: the sandbox, the interface and [the first Python tools](python.md) are there. The needs behind it came from [yoke](https://github.com/davidbarkhuizen/yoke), an LLM-integrated work environment for the terminal, which will be its first client. It can be read without knowing yoke. The 15 tools are described in [a document of their own](tools.md).
+Proposed on 30 December 2026, approved in general by the owner, and revised after an independent review on the same day. Revised again on 31 December 2026 after a second review: it now has the common interface for tool servers, in place of one of its own ([section 16](#16-decisions-and-open-questions)). Corrected on 1 January 2027, when the work was planned. Being built: the sandbox, the interface and [the Python tools](python.md) but the debugger are there. The needs behind it came from [yoke](https://github.com/davidbarkhuizen/yoke), an LLM-integrated work environment for the terminal, which will be its first client. It can be read without knowing yoke. The 15 tools are described in [a document of their own](tools.md).
 
 **How a claim is known:** **[T]** was tried on one x86-64 machine with Ubuntu 26.04, with small programs. **[H]** was read in the help text of a program. **[V]** was read in a manual or in the documentation of Linux. **[A]** is assumed. All examples are made up to show the form.
 
@@ -105,7 +105,7 @@ What is particular to this service:
 - **`email`** is not used, and is not an error.
 - **Each connection is for one request.** The service closes it after the answer. So no client sends a call on one that is just being closed, and then does not know whether the call arrived.
 - **Further errors:** 404 `not_found` and 405 `wrong_method` for other paths and methods, and 408 `timeout` for a request that did not arrive in time.
-- **`problems`** names missing programs with the tools that need them, a sandbox that does not work, handlers for crashes that are on, `ptrace_scope` 0, and a machine that is too small for the limits. The service looks at its start, before clients can find it, and then every 5 minutes: clients ask often, and looking starts a program in a sandbox. There are at most 10, of 200 characters, the worst first. Why there is no sandbox is in the log.
+- **`problems`** names missing programs of `/usr/bin` with the tools that need them (a missing package of Python is named by the call that needs it), a sandbox that does not work, handlers for crashes that are on, `ptrace_scope` 0, and a machine that is too small for the limits. The service looks at its start, before clients can find it, and then every 5 minutes: clients ask often, and looking starts a program in a sandbox. There are at most 10, of 200 characters, the worst first. Why there is no sandbox is in the log.
 
 **A failure of the client's program is no error of the service.** An assembler that finds a mistake, a program that crashes and one that runs out of time are results, with status 200.
 
@@ -117,9 +117,10 @@ From outside `bwrap`, a crash by signal 11 and a program that calls `exit(139)` 
 
 **The report can be attacked.** With a pipe, a program wrote a false report into it, through `/proc` [T]. So:
 
-- **All channels out of the sandbox are pairs of sockets:** those of the starter, of GDB and of `strace`. They are closed in the program that is started
+- **All channels out of the sandbox that have to be trusted are pairs of sockets:** those of the starter, of GDB and of `strace`. They are closed in the program that is started
 - **`strace` writes to its standard error, and that is the socket.** With `-o`, it cannot write to one: `No such device or address` [T]. A shell between `strace` and the program gives the program its own output. The calls of that shell, before the second `execve`, are left out. The service reads the socket all the time: if nobody reads, `strace` and the program stand still [T]
 - The starter is closed to the other processes of the sandbox (`PR_SET_DUMPABLE` 0): its open files, its memory and its environment cannot be read [T]. The program is in a group of processes of its own, so that a signal to that group does not reach the starter
+- **What the tests of a Python program tell** ([`run_pytest`](python.md#run_pytest)) comes by a pipe, which takes the place of their standard input. Who tells it is in one process with the program, so nothing could protect it, and nothing is built on it
 - The service takes one report, only from the starter, and treats it as untrusted, as all that comes from inside. It has at most 64 bytes and one of a few forms. All else counts as `starter_lost`
 - Once the program is over, the service ends the sandbox. So a child that holds the output open does not hold up the answer [T]
 - A program can still end the starter. Then the result says `starter_lost`, and not that all went well
@@ -209,7 +210,7 @@ An action in a session took 0.2 to 7 ms, and starting GDB about 0.2 s [T]. For a
 
 Made with `bwrap` (Bubblewrap) for each job and each session. No argument of a call changes it.
 
-**A Python program** has the same as the last column, with three differences:
+**A Python program,** also one under test, has the same as the last column, with three differences:
 
 - **`/work` is its program folder, with a layer in memory over it** (`--overlay-src`, `--tmp-overlay`), and it starts there. It can change each file, and the service's own stay as they are. What it writes counts for its memory, and is gone at its end [T]
 - **If its time is over, it gets `SIGABRT`,** and has 1 s to say where it is. The service asks the starter for it, which answers when it passes the signal on. So a program that ended by itself just before keeps its own end. At the end, all is ended by its control group, whatever it ignores [T]
@@ -486,6 +487,7 @@ Without a network, in CI, with the external programs installed there. **CI has t
 - **Starting:** `cc`; a program that is not there, not executable or of a wrong format; `exit(139)` and signal 11 are told apart; a thread of the service that ends; a forged report, and a starter that is killed
 - **Limits:** no end, all processors in use, ignored signals, memory, processes without end, output without end, large files; a limit for all together; a context that makes room for another
 - **Sessions:** each tool in each state; a crash; a loop with a condition; a change of memory; output that looks like GDB's answers; a program that ends GDB, writes to its channel, or blocks all signals; two threads, of which both stand still and can be read; children after `fork`; `detach`, `kill` and `run` as raw commands; a command that takes too long; `int 0x80`; arguments with spaces, quotes and `$`
+- **Python:** each kind of mistake and of result; files that would leave a trace if checking ran them, or that have the names of modules which the check needs; a test that never ends, or that ends Python; results that a test falsifies
 - **Looking without running:** calls of functions, by name and by pointer; `$_shell`; changes of memory and registers; quotes, brackets and line ends; the check of the service refuses all of them. The settings of GDB are tested by themselves, and refuse all but `$_shell`. The program is at the same place, with the same registers and memory, before and after
 - **Addresses:** one from `disassemble_with_objdump` works as a breakpoint, with and without the C library
 - **The common interface:** `tests/interface.rs` has the rules that every tool server has. It needs only an address and a secret: with `TOOL_SERVER=FILE`, it tries a server that runs, by its file for clients. Further: each tool twice with the same `request_id`; a connection that breaks before, during and after a call; the service started anew between a call and its repeat; `stop` before, during and after its call; a second call at the same time; an unknown context

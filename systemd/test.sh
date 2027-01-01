@@ -94,7 +94,7 @@ mkdir -p target/tmp
 chown -R debug-sandbox target/tmp
 # The account has no home. Some tests look for its name in the sandbox.
 install -d -o debug-sandbox "$CACHE/somebody"
-for one in limits sandbox starter refused output ending run_python; do
+for one in limits sandbox starter refused output ending run_python check_python run_pytest; do
     # Left out is what first has to work outside the sandbox, and cannot in this unit:
     # the internet (PrivateNetwork), /home (ProtectHome), rare sockets, and sudo.
     instead /etc/systemd/system "ExecStart=$PWD/$(tests $one) --show-output \
@@ -179,7 +179,7 @@ client bash -c "secret=\$(grep -oE '[0-9a-f]{64}' $CLIENTS)
 # It has tried a sandbox in this unit, and looked at what setup.sh has set.
 grep -qF '"problems":[]' target/info || fail "problems"
 
-say "A Python program fails, is repaired, and runs"
+say "A Python program fails, is checked, repaired and tested, and runs"
 address=http://127.0.0.1:7391/v1
 secret=$(grep -oE '[0-9a-f]{64}' "$CLIENTS")
 context=$(printf '%032x' 1)
@@ -198,9 +198,19 @@ def mean(xs):
 EOF
 )"'"}]}'
 call write_python_file '{"path":"main.py","source_code":"from shop.cart import mean\nprint(mean([1, 2, 6]))\nopen(\"left\", \"w\")\n"}'
+call write_python_file '{"path":"test_cart.py","source_code":"from shop.cart import mean\n\ndef test_mean():\n    assert mean([1, 2, 6]) == 3\n"}'
 call run_python '{"script_path":"main.py"}'
 grep -qF 'IndexError: list index out of range' target/answer || fail "it did not fail"
+call run_pytest '{}'
+grep -qF '\"place\":\"shop/cart.py:2\"' target/answer || fail "the test did not fail"
+call write_python_file '{"path":"shop/cart.py","source_code":"def mean(xs):\n    return sum(xs) / len(x)\n"}'
+call check_python_code '{}'
+grep -qF "undefined name 'x'" target/answer || fail "the mistake was not found"
 call write_python_file '{"path":"shop/cart.py","source_code":"def mean(xs):\n    return sum(xs) / len(xs)\n"}'
+call check_python_code '{}'
+grep -qF '\"problems\":[]' target/answer || fail "a problem is left"
+call run_pytest '{}'
+grep -qF '\"passed\":1' target/answer || fail "the test does not pass"
 call run_python '{"script_path":"main.py"}'
 grep -qF '\"stdout\":\"3.0\\n\"' target/answer || fail "it does not run"
 call list_python_packages '{}'
