@@ -2,7 +2,7 @@
 # It goes to ~/.config/systemd/user. There is no firewall for it, and the service
 # has all rights of the user. The sandbox alone stands between.
 [Unit]
-Description=Builds, runs and debugs programs in a sandbox
+Description=Checks, runs and tests Python programs in a sandbox
 Documentation=https://github.com/davidbarkhuizen/debug-sandbox-service
 
 [Service]

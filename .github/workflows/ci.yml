@@ -69,6 +69,17 @@ jobs:
           rustup toolchain install "$version" --profile minimal && rustup default "$version"
       - uses: Swatinem/rust-cache@v2.9.3
       - run: cargo check --locked
+      # The package of a release. Here, as the other jobs take longer. setup.sh changes nothing with --help.
+      - run: tools/package.py
+      - run: |
+          sha256sum -c ./*.sha256
+          tar -xzf ./*.tar.gz
+          cd debug-sandbox-service-*-linux
+          [[ $(./debug-sandbox-service --version) == "debug-sandbox-service $(sed -n 's/^version = "\(.*\)"$/\1/p' ../../../Cargo.toml)" ]]
+          setup/setup.sh --help
+          test -x setup/check.sh
+          [[ $(sed -n '/^HostCertificate /,/^ *ForceCommand /p' docs/spec.md | wc -l) == 17 ]]
+        working-directory: target/package
 
   dependencies:
     runs-on: ubuntu-26.04

@@ -1,8 +1,8 @@
 # Connecting the client
 
-The last step for [two computers](setup.md#one-computer-or-two): how the client, such as the computer on which yoke runs, gets to the service on a machine of its own, by SSH with certificates. [The specification](spec.md#from-another-machine-ssh-with-certificates) says why, and how it works. Steps 1 to 6 were gone through with two computers on 1 January 2027. What comes under [Later](#later) was not tried yet.
+The last step for [two computers](setup.md#one-computer-or-two): how the client, such as the computer on which yoke runs, gets to the service on a machine of its own, by SSH with certificates. [The specification](spec.md#from-another-machine-ssh-with-certificates) says why, and how it works. Steps 1 to 6 were gone through with two computers on 1 January 2027, with a program that was built on the client and not yet with the package of a release. What comes under [Later](#later) was not tried yet.
 
-**Before this:** the machine is [set up](setup.md), and you can log in there [with a key](setup.md#2-log-in-with-a-key) and your own account, here `me@192.168.1.20`. The program is [built on the client](units.md#building-the-program), and the service [runs on the machine](units.md#on-a-machine-of-its-own). The name `sandbox-host` can stay as it is.
+**Before this:** the machine is [set up](setup.md), and you can log in there [with a key](setup.md#2-log-in-with-a-key) and your own account, here `me@192.168.1.20`. The service [runs on the machine](units.md#on-a-machine-of-its-own), and [the package](setup.md#getting-the-package) is unpacked on both computers. The name `sandbox-host` can stay as it is.
 
 | Where | What is done |
 |---|---|
@@ -65,7 +65,7 @@ scp user_ca.pub ssh_host_ed25519_key-cert.pub me@192.168.1.20:
 **A mistake here can shut you out.** Keep a connection to the machine open until the end, and have its screen and keyboard at hand. Then on the machine:
 
 ```
-cd ~/debug-sandbox-service
+cd ~/debug-sandbox-service-0.1.0-x86_64-linux
 sudo install -m 644 ~/ssh_host_ed25519_key-cert.pub /etc/ssh/ssh_host_ed25519_key-cert.pub
 sudo install -m 644 ~/user_ca.pub /etc/ssh/sandbox_user_ca.pub
 echo sandbox-client | sudo tee /etc/ssh/sandbox_principals
@@ -112,10 +112,11 @@ Host sandbox-host
 
 **If the key has a passphrase,** it has to be in `ssh-agent`: `ssh-add ~/.ssh/sandbox`, after each start of the computer. Units of the user find the agent by `SSH_AUTH_SOCK`, which Ubuntu 26.04 Desktop sets for them. If `systemctl --user show-environment` does not have it, name the socket in the same place, as `IdentityAgent`. How this goes after a restart [was not tried](checks.md#open-checks).
 
-Then, in the folder of this repository, where you have [built the program](units.md#building-the-program):
+Then, in the folder of [the package](setup.md#getting-the-package):
 
 ```
-install -D -m 755 target/release/debug-sandbox-service ~/.local/bin/debug-sandbox-service
+cd ~/debug-sandbox-service-0.1.0-x86_64-linux
+install -D -m 755 debug-sandbox-service ~/.local/bin/debug-sandbox-service
 install -D -m 644 systemd/user/debug-sandbox-connect@.service ~/.config/systemd/user/debug-sandbox-connect@.service
 systemctl --user daemon-reload
 systemctl --user enable --now debug-sandbox-connect@sandbox-host.service
