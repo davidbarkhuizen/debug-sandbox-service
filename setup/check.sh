@@ -1,6 +1,8 @@
 #!/bin/bash
 # Says whether this machine is ready for debug-sandbox-service. Changes nothing.
 set -uo pipefail
+# Commands in single quotes are run later, by eval in check().
+# shellcheck disable=SC2016
 export LC_ALL=C.UTF-8 PATH=/usr/sbin:/usr/bin:/sbin:/bin
 
 SERVICE=debug-sandbox
