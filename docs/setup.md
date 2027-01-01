@@ -90,7 +90,7 @@ Keep the present connection open, and try a second one before you close it.
 
 ## Later
 
-[Installing the service and its units](units.md) comes next. Still to come are [the certificates for SSH](spec.md#from-another-machine-ssh-with-certificates).
+[Installing the service and its units](units.md) comes next. Then come [the certificates for SSH](spec.md#from-another-machine-ssh-with-certificates), for which this guide has no steps yet, and [the unit on the client](units.md#from-another-computer).
 
 ## How it is tested
 

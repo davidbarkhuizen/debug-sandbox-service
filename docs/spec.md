@@ -2,7 +2,7 @@
 
 A service to build, run and debug programs in a sandbox, over HTTP and later as an MCP server. Below, it is called **the service**.
 
-Proposed on 30 December 2026, approved in general by the owner, and revised after an independent review on the same day. Revised again on 31 December 2026 after a second review: it now has the common interface for tool servers, in place of one of its own ([section 16](#16-decisions-and-open-questions)). Corrected on 1 January 2027, when the work was planned. Being built: the sandbox, the interface, [the Python tools](python.md) but the debugger, and [`access`](#the-lines-of-access) are there. The needs behind it came from [yoke](https://github.com/davidbarkhuizen/yoke), an LLM-integrated work environment for the terminal, which will be its first client. It can be read without knowing yoke. The 15 tools are described in [a document of their own](tools.md).
+Proposed on 30 December 2026, approved in general by the owner, and revised after an independent review on the same day. Revised again on 31 December 2026 after a second review: it now has the common interface for tool servers, in place of one of its own ([section 16](#16-decisions-and-open-questions)). Corrected on 1 January 2027, when the work was planned. Being built: the sandbox, the interface, [the Python tools](python.md) but the debugger, and both ends of [the connection from another machine](#from-another-machine-ssh-with-certificates) are there. The needs behind it came from [yoke](https://github.com/davidbarkhuizen/yoke), an LLM-integrated work environment for the terminal, which will be its first client. It can be read without knowing yoke. The 15 tools are described in [a document of their own](tools.md).
 
 **How a claim is known:** **[T]** was tried on one x86-64 machine with Ubuntu 26.04, with small programs. **[H]** was read in the help text of a program. **[V]** was read in a manual or in the documentation of Linux. **[A]** is assumed. All examples are made up to show the form.
 
@@ -400,6 +400,7 @@ ssh-keygen -s host_ca -h -I sandbox-host -n NAME-OF-THE-MACHINE ssh_host_ed25519
 **An account only for this,** `sandbox-client`, with `/bin/sh`, without a password, and with no folder that it can write to. It needs the shell, as the SSH server runs `ForceCommand` by it: with `nologin`, that is refused [T]. `ForceCommand` keeps it from any other command. A certificate cannot say which port may be reached, so the SSH server does:
 
 ```
+HostCertificate /etc/ssh/ssh_host_ed25519_key-cert.pub
 TrustedUserCAKeys /etc/ssh/sandbox_user_ca.pub
 RevokedKeys /etc/ssh/sandbox_revoked
 Match User sandbox-client
@@ -418,26 +419,42 @@ Match User sandbox-client
     ForceCommand /usr/local/bin/debug-sandbox-service access
 ```
 
-With OpenSSH 10.2, a connection with such a certificate and configuration worked, on one machine. A plain key, another port, and a port in the other direction were refused [T]. `TrustedUserCAKeys` counts for the whole server, so the file of principals keeps these certificates to this account. `RevokedKeys` must exist, or nobody can log in with a key [T].
+With OpenSSH 10.2, a connection with such a certificate and configuration worked. `tests/logins.rs` takes these lines from here, and tries who is let in and what they can do. In CI they are a file in `/etc/ssh/sshd_config.d` [T]. `TrustedUserCAKeys` counts for the whole server, so the file of principals keeps these certificates to this account. `RevokedKeys` must exist, or nobody can log in with a key [T].
 
 **The two lines with `ClientAlive` are needed.** Without them, the SSH server did not notice a client that was silent, and its `access` went on [T, for 20 seconds]. With them, the server ends such a connection, here after about a minute.
 
-**The connection.** `debug-sandbox-service connect NAME`, on the client, does this, and a unit of the user can start it:
+**The connection.** `debug-sandbox-service connect NAME`, on the client, does this, and [a unit of the user](units.md#from-another-computer) can start it:
 
-1. It starts one `ssh`, with `-L 127.0.0.1:7391:127.0.0.1:7391`, `ExitOnForwardFailure`, `ServerAliveInterval` and `StrictHostKeyChecking yes`. In the same connection runs the only command that the account can run, `access`.
-2. `access` prints the content of the service's file, prints it again each time it changes, and says when the service is gone: [below](#the-lines-of-access). `connect` writes that to `$XDG_RUNTIME_DIR/tool-servers/debug-sandbox-service.json` on the client, mode 0600, with the name of the machine as `machine`, or deletes it. *Why so:* the connection stays up when the service is started anew, and the old secret would then be refused by the new service [T].
-3. If the connection breaks, it deletes the file and begins again, after 1, 2, 4 and so on up to 60 seconds. OpenSSH shuts out an address for some seconds after a few failed logins, and longer if it goes on trying [T].
-4. It reads the end date of the certificate, warns 30 days before, and names it when it is over. To the SSH server's answer, that looks like any other refusal.
+1. It looks whether its port is free here. Then it starts one `ssh`, with `-L 127.0.0.1:7391:127.0.0.1:7391`. In the same connection runs the only command that the account can run, `access`.
+2. `access` prints the content of the service's file, prints it again each time it changes, and says when the service is gone: [below](#the-lines-of-access). `connect` writes that to `$XDG_RUNTIME_DIR/tool-servers/debug-sandbox-service.json` on the client, mode 0600, with NAME as `machine`, or deletes it. *Why so:* the connection stays up when the service is started anew, and the old secret would then be refused by the new service [T].
+3. If the connection breaks, it deletes the file and begins again, after 1, 2, 4 and so on up to 60 seconds. It begins with 1 again only after a connection that held for 60 seconds. OpenSSH shuts out an address for some seconds after a few failed logins, and longer if it goes on trying [T].
+4. It reads the end date of the certificate at each try, and every hour. It warns 30 days before, and says when it is over. To the SSH server's answer, that looks like any other refusal. A certificate that is over ends no connection that is there.
 
-It uses the `ssh` of the system, and holds no keys. As a unit of the user, it may not find `ssh-agent` by itself [A]: the guide names `IdentityAgent`.
+It uses the `ssh` of the system, and holds no keys.
 
-**The port is the same on both sides,** as `Host` has it. So a client reaches one such service at a time, and one on its own machine is in the way.
+**What of the user's configuration of `ssh` counts.** `connect` changes nothing in it. It reads `~/.ssh/config` and the file of the system, or only FILE with `--config FILE`.
+
+| | |
+|---|---|
+| **Counts** | Where the machine is: `HostName`, `Port`. Which key: `IdentityFile`, `CertificateFile`, `IdentityAgent`. Which authority: `UserKnownHostsFile`, `GlobalKnownHostsFile`, `HostKeyAlias`. And what is not named here, such as the kinds of encryption |
+| **Does not count,** as `connect` sets it | The account, which is `sandbox-client`, or that of `--account`. All that asks a question, goes into the background, shares a connection, starts a program or changes a file. Ways over other machines (`ProxyJump`) |
+| **Is refused** | Further ports: `LocalForward`, `RemoteForward`, `DynamicForward`. `ssh` adds them all up, so `connect` says that they have to go |
+
+- **The machine has to show a certificate,** for the name that `ssh` knows it by: `HostKeyAlias`, or else `HostName`, or else NAME. A key that the user has accepted before is not enough [T].
+- **Only the named keys are tried** (`IdentitiesOnly`). `ssh` takes the certificate from `CertificateFile`, or from the file beside the key that ends in `-cert.pub`.
+- **Nobody is asked.** A key with a passphrase has to be in `ssh-agent`, or the login is refused [T]. If there is no first line within 30 seconds, `connect` ends `ssh`, whatever that waits for.
+
+**The file is there only while this connection works.** `connect` replaces it in one step. **It never replaces or deletes one that another program wrote,** such as a service on this computer. It says so, and puts its own there when the other one is gone. To tell them apart also after a kill, its own file has a second name in the same folder, as a hard link. Only one `connect` runs at a time, by a lock.
+
+**No `ssh` is left.** `SIGTERM`, `Ctrl+C` and a closed terminal end it, after the file is deleted. If `connect` is killed, Linux kills `ssh`. The file then stays, with a port at which nobody listens, until the next `connect` starts [T].
+
+**The port is the same on both sides,** as `Host` has it. So a client reaches one such service at a time, and one on its own machine is in the way. `connect --port NUMBER` is for a service with another port. `PermitOpen` has to name it too.
 
 **The secret stays,** although SSH has checked the client: the end of the connection on the client is a port on `127.0.0.1`, which every program and web page there can try.
 
 ### The lines of `access`
 
-`access` is built, and `connect` is not yet. This is the form between them. Each line is one JSON object, of at most 10,000 bytes with its end:
+This is the form between `access` and `connect`. Each line is one JSON object, of at most 10,000 bytes with its end:
 
 ```
 {"service":{"address":"http://127.0.0.1:7391","interface":1,"name":"debug-sandbox-service","secret":"…"}}
@@ -454,7 +471,7 @@ It uses the `ssh` of the system, and holds no keys. As a unit of the user, it ma
 - **The first line comes at once,** also if there is no service. So `connect` knows by it that the login has worked.
 - **A line says what is so now,** and not what happened. `access` looks at the file twice a second. If the service was away for less, there is only the line with the new secret. A line is never older than the one before it.
 - **`connect` passes over fields that it does not know,** so that later versions can add some. Anything that is no such line is a mistake, and the connection is ended.
-- **`connect` does not trust the content.** A program that got out of the sandbox could write the file. So it checks that `address` is the port that it has passed on, and the form of the other fields.
+- **`connect` does not trust the content.** A program that got out of the sandbox could write the file. So it checks that `address` is the port that it has passed on, and that `interface`, `name` and `secret` are as this service writes them. Only these get into the file. More than 200 lines in a minute end the connection too. What it shows of a text from there, or of `ssh`, has only visible ASCII characters, and at most 300 in a line. It never shows what was wrong in a line, as the secret could be in it.
 - **There is no sign of life.** `connect` learns from `ssh` that the connection is gone, by `ServerAliveInterval`.
 
 **The client is not trusted either.** `access` does not read its input, its environment or `SSH_ORIGINAL_COMMAND`. Another file can be given by `access --file FILE`, but only in the configuration of the SSH server. If a client reads slowly, `access` keeps the line that it has begun and the newest one, and leaves out what came between.
@@ -529,7 +546,7 @@ Without a network, in CI, with the external programs installed there. **CI has t
 - **Ending:** the client dies, the service is killed, `SIGTERM`, times run out. No process and no file is left
 - **Access:** no secret, a wrong one, `Origin`, `Host`; no address but `127.0.0.1` can be set; many wrong secrets, after which the right one still works
 - **SSH,** with a server of the test's own: a password, a key without a certificate, one that has run out, one that is revoked, one for another account, another authority, a machine without a certificate; a shell, a terminal, another port, a port in the other direction. All are refused. The service starts anew while the connection stays up, and the client gets the new secret
-  Built so far: `tests/access.rs`, with the new secret, and the ways in which a connection ends. The logins that are refused come with `connect`
+  `tests/logins.rs` has the logins, with the configuration of this document, `tests/access.rs` and `tests/connect.rs` the two ends. `systemd/test.sh` goes the whole way, with two networks on one computer, and pulls the cable between them
 - **Two machines,** by hand: the real task over the network, and a connection that breaks in the middle of a step
 - **The adapter:** each tool against the service; the agent goes away; the service does not run
 - **A real task,** first as a test of the library, then by HTTP alone: find an index that is one too large in a sorting routine, by breakpoint, steps, registers and memory

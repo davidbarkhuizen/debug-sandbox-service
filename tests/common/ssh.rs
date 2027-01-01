@@ -10,12 +10,16 @@ use std::process::{Child, Command, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use rustix::process::{Pid, Signal, kill_process};
 use tempfile::TempDir;
 
 use crate::common::{PATIENCE, folder, program, text};
 
+/// The configuration of the server is tried as the specification has it.
+const SPECIFICATION: &str = include_str!("../../docs/spec.md");
+
 /// The name by which the client knows the machine. Its certificate has it.
-const MACHINE: &str = "sandbox-host";
+pub const MACHINE: &str = "sandbox-host";
 
 /// The name in the certificate of the client.
 const PRINCIPAL: &str = "sandbox-client";
@@ -23,6 +27,8 @@ const PRINCIPAL: &str = "sandbox-client";
 pub struct Server {
     process: Child,
     pub port: u16,
+    /// Without other rights, a server lets in only who started it.
+    pub account: String,
     pub folder: TempDir,
 }
 
@@ -30,6 +36,11 @@ impl Server {
     /// It runs `command` for each client, whatever that asks for. `None` if there
     /// is no SSH server here.
     pub fn start(command: &str) -> Option<Server> {
+        Server::with(command, 7391)
+    }
+
+    /// `service` is the one port that clients may reach.
+    pub fn with(command: &str, service: u16) -> Option<Server> {
         program("ssh")?;
         program("ssh-keygen")?;
         let sshd = Path::new("/usr/sbin/sshd");
@@ -44,10 +55,7 @@ impl Server {
             let made = ["-q", "-t", "ed25519", "-N", "", "-C", key, "-f"];
             keygen(&made, &path(key));
         }
-        let (ca, limits) = (path("user_ca"), ["-O", "clear", "-O"]);
-        let certificate = ["-q", "-s", text(&ca), "-I", "test", "-n", PRINCIPAL];
-        let limits = [&limits[..], &["permit-port-forwarding", "-V", "+1d"]].concat();
-        keygen(&[&certificate[..], &limits].concat(), &path("client.pub"));
+        sign(folder.path(), "user_ca", "client", &["-V", "+1d"]);
         let ca = path("host_ca");
         let certificate = ["-q", "-s", text(&ca), "-h", "-I", "test", "-n", MACHINE];
         keygen(&certificate, &path("host.pub"));
@@ -57,51 +65,92 @@ impl Server {
         let known = format!("@cert-authority {MACHINE} {authority}");
         write(&path("known_hosts"), &known);
 
+        let id = Command::new("/usr/bin/id").arg("-un").output();
+        let account = String::from_utf8(id.expect("id starts").stdout).expect("text");
+        let account = account.trim_end().to_owned();
         let at = text(folder.path());
-        // As in docs/spec.md. The times of ClientAlive are short here, and the port
-        // that may be reached is left to the tests of `connect`.
         let configuration = format!(
             "ListenAddress 127.0.0.1
 HostKey {at}/host
-HostCertificate {at}/host-cert.pub
-TrustedUserCAKeys {at}/user_ca.pub
-RevokedKeys {at}/revoked
-AuthorizedPrincipalsFile {at}/principals
-AuthenticationMethods publickey
-AuthorizedKeysFile none
-AllowTcpForwarding local
-AllowStreamLocalForwarding no
-AllowAgentForwarding no
-X11Forwarding no
-PermitTunnel no
-PermitTTY no
-ClientAliveInterval 1
-ClientAliveCountMax 3
-ForceCommand {command}
-# Only for a test: the folder above this one is for all, and no account is changed.
+# Only for a test: the folder above this one is for all, no account is changed, and
+# many logins fail from the same address.
 StrictModes no
 UsePAM no
+PerSourcePenalties no
 PidFile none
-"
+{}",
+            configuration(at, &account, command, service)
         );
         write(&path("sshd_config"), &configuration);
         let (process, port) = listening(sshd, &path("sshd_config"), &path("log"));
         Some(Server {
             process,
             port,
+            account,
             folder,
         })
+    }
+
+    pub fn path(&self, name: &str) -> PathBuf {
+        self.folder.path().join(name)
+    }
+
+    /// A new pair of keys, or an authority.
+    pub fn key(&self, name: &str, kind: &[&str]) {
+        let made = [&["-q", "-N", "", "-C", name, "-t"][..], kind, &["-f"]].concat();
+        keygen(&made, &self.path(name));
+    }
+
+    /// A certificate for a client, in the place of an older one. What comes last in
+    /// `more` counts, as with the name of the account.
+    pub fn sign(&self, authority: &str, key: &str, more: &[&str]) {
+        sign(self.folder.path(), authority, key, more);
+    }
+
+    /// From now on, the machine shows only its key.
+    pub fn without_certificate(&self) {
+        let path = self.path("sshd_config");
+        let all = fs::read_to_string(&path).expect("a file");
+        let lines = all
+            .lines()
+            .filter(|line| !line.starts_with("HostCertificate"));
+        write(&path, &lines.collect::<Vec<_>>().join("\n"));
+        kill_process(Pid::from_child(&self.process), Signal::HUP).expect("a signal");
+    }
+
+    /// A file like `~/.ssh/config`, by which `ssh` finds this server as [`MACHINE`].
+    /// What is in `first` counts before the rest.
+    pub fn config(&self, key: &str, first: &str) -> PathBuf {
+        let (at, port) = (text(self.folder.path()), self.port);
+        let config = format!(
+            "{first}
+Host {MACHINE}
+    HostName 127.0.0.1
+    Port {port}
+    HostKeyAlias {MACHINE}
+    IdentityFile {at}/{key}
+    IdentityAgent none
+    UserKnownHostsFile {at}/known_hosts
+    GlobalKnownHostsFile none
+"
+        );
+        write(&self.path("ssh_config"), &config);
+        self.path("ssh_config")
     }
 
     /// `ssh` as a client starts it. `options` come before the name of the machine,
     /// and `asked` is the command that it asks for.
     pub fn client(&self, options: &[&str], asked: &[&str]) -> Command {
+        self.client_with("client", options, asked)
+    }
+
+    /// With this key, and its certificate if it has one.
+    pub fn client_with(&self, key: &str, options: &[&str], asked: &[&str]) -> Command {
         let at = text(self.folder.path());
         let mut ssh = Command::new("/usr/bin/ssh");
         ssh.args(["-T", "-F", "none", "-p", &self.port.to_string()]);
         for option in [
-            format!("IdentityFile={at}/client"),
-            format!("CertificateFile={at}/client-cert.pub"),
+            format!("IdentityFile={at}/{key}"),
             format!("UserKnownHostsFile={at}/known_hosts"),
             format!("HostKeyAlias={MACHINE}"),
             "GlobalKnownHostsFile=none".into(),
@@ -155,6 +204,45 @@ fn listening(sshd: &Path, configuration: &Path, log: &Path) -> (Child, u16) {
         }
     }
     panic!("no sshd: {}", fs::read_to_string(log).unwrap_or_default());
+}
+
+/// The lines of the specification, with the places of the test. So they are tried as
+/// they are there.
+fn configuration(at: &str, account: &str, command: &str, service: u16) -> String {
+    let start = SPECIFICATION.find("\nHostCertificate ").expect("lines");
+    let (lines, _) = SPECIFICATION[start + 1..]
+        .split_once("```")
+        .expect("an end");
+    let mut lines = lines.to_owned();
+    for (from, to) in [
+        (
+            "/etc/ssh/ssh_host_ed25519_key-cert.pub",
+            format!("{at}/host-cert.pub"),
+        ),
+        ("/etc/ssh/sandbox_user_ca.pub", format!("{at}/user_ca.pub")),
+        ("/etc/ssh/sandbox_revoked", format!("{at}/revoked")),
+        ("/etc/ssh/sandbox_principals", format!("{at}/principals")),
+        ("User sandbox-client", format!("User {account}")),
+        ("127.0.0.1:7391", format!("127.0.0.1:{service}")),
+        // So that a test does not take long.
+        ("ClientAliveInterval 15", "ClientAliveInterval 1".into()),
+        (
+            "/usr/local/bin/debug-sandbox-service access",
+            command.into(),
+        ),
+    ] {
+        assert_eq!(lines.matches(from).count(), 1, "{from}");
+        lines = lines.replace(from, &to);
+    }
+    lines
+}
+
+fn sign(folder: &Path, authority: &str, key: &str, more: &[&str]) {
+    let authority = folder.join(authority);
+    let usual = ["-q", "-s", text(&authority), "-I", "test", "-n", PRINCIPAL];
+    let limits = ["-O", "clear", "-O", "permit-port-forwarding"];
+    let all = [&usual[..], &limits, more].concat();
+    keygen(&all, &folder.join(format!("{key}.pub")));
 }
 
 fn keygen(arguments: &[&str], file: &Path) {
