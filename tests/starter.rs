@@ -10,7 +10,7 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use common::{PATIENCE, Place, Tried, hostile, outside};
-use debug_sandbox_service::sandbox::{Ended, Error, KEPT, Outcome, Reason};
+use debug_sandbox_service::sandbox::{Ended, Error, Outcome, Reason};
 
 const SIGKILL: &str = "9";
 const SIGTERM: &str = "15";
@@ -158,7 +158,7 @@ fn input_reaches_the_program_and_ends() {
 #[test]
 fn time_runs_out() {
     let Some(place) = Place::new() else { return };
-    for arguments in [&["sleep"][..], &["noise", "0"], &["linger"]] {
+    for arguments in [&["sleep"][..], &["kill-and-stay", "0", "0"], &["linger"]] {
         let start = Instant::now();
         let sandbox = place.start(arguments);
         let outcome = sandbox.run(&[0; 100_000], Duration::from_millis(700));
@@ -168,18 +168,6 @@ fn time_runs_out() {
         Tried::new(arguments[0], &outcome.output);
         assert!(start.elapsed() < Duration::from_secs(3));
     }
-}
-
-#[test]
-fn output_is_kept_up_to_a_limit() {
-    let Some(place) = Place::new() else { return };
-    let outcome = place.run(&["noise", "3000000"]);
-    assert_eq!(outcome.ended, Ended::Exit(0), "it can write all of it");
-    assert_eq!(outcome.output.len(), KEPT);
-    assert!(outcome.cut);
-
-    let outcome = place.run(&["noise", "500000"]);
-    assert!(outcome.output.len() > 500_000 && !outcome.cut);
 }
 
 #[test]

@@ -30,6 +30,9 @@ jobs:
       - run: uname -r && systemctl --version | head -1 && sysctl kernel.apparmor_restrict_unprivileged_userns kernel.yama.ptrace_scope kernel.core_pattern
       # With the output of tests that pass, as it shows that programs ran.
       - run: tests/run.sh --locked -- --show-output
+        env:
+          # Also the tests that could bring a machine down.
+          FLOODS: 1
 
   oldest-rust:
     runs-on: ubuntu-26.04

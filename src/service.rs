@@ -1,0 +1,59 @@
+//! What a running service has, and how it ends.
+
+use std::io;
+use std::path::Path;
+
+use signal_hook::consts::{SIGINT, SIGTERM};
+use signal_hook::iterator::Signals;
+
+use crate::files::Home;
+use crate::sandbox::groups::{Groups, Limits};
+use crate::sandbox::{BWRAP, Spawner};
+
+/// When this is dropped, all sandboxes end, and then the folder is deleted. If
+/// the service is killed, the next one does both at its start.
+#[derive(Debug)]
+pub struct Service {
+    // The order counts: no program may run any more when its folder goes.
+    pub spawner: Spawner,
+    pub home: Home,
+}
+
+impl Service {
+    /// `parent` is for the folder of the service: see [`Home::new`]. `starter` is
+    /// for [`Spawner::new`].
+    pub fn start(parent: &Path, starter: &Path) -> io::Result<Service> {
+        // What an earlier service left running ends first, as it can still use
+        // the folder that is deleted next.
+        let groups = Groups::new("work", Limits::of_machine()?)?;
+        let home = Home::new(parent)?;
+        let spawner = Spawner::new(Path::new(BWRAP), starter, groups)?;
+        Ok(Service { spawner, home })
+    }
+}
+
+/// `SIGTERM`, and `Ctrl+C`.
+#[derive(Debug)]
+pub struct Ending(Signals);
+
+impl Ending {
+    /// From now on, these signals do not end the service by themselves. So this
+    /// comes before there is anything to clean up.
+    pub fn new() -> io::Result<Ending> {
+        Signals::new([SIGTERM, SIGINT]).map(Ending)
+    }
+
+    /// Waits for one of them.
+    pub fn wait(mut self) {
+        self.0.forever().next();
+    }
+}
+
+/// Runs the service until it is told to end.
+pub fn serve() -> io::Result<()> {
+    let ending = Ending::new()?;
+    let service = Service::start(Path::new("/var/tmp"), Path::new("/proc/self/exe"))?;
+    ending.wait();
+    drop(service);
+    Ok(())
+}

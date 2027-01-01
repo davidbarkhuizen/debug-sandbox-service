@@ -239,6 +239,8 @@ GDB starts with `-nx`, `auto-load off` and `debuginfod enabled off`.
 
 **As a second protection, the starter limits core files to 1 byte.** With exactly that limit, the kernel starts no handler [T: with `systemd-coredump`, whose journal had no entry, and had one for the same crash outside]. **That holds only for a program that leaves the limit alone.** One that sets it to 0 gets the handler [T]. So the calls that change this limit belong on the list of refused system calls.
 
+**Not certain:** the test of this failed once in CI, of about 90 runs, and its message was lost. It is not known whether an entry in the journal came late, or whether the handler ran although the limit was 1.
+
 ### Limits
 
 They are settings of the service. A call can only ask for less.
@@ -253,13 +255,17 @@ They are settings of the service. A call can only ask for less.
 | Memory of a job or session, all its processes together | 512 MB, without swap |
 | Processor, for a job or session | 2 cores, by `cpu.max` |
 | Processes | 64. More cannot be started: `fork` fails, and the program goes on [V] |
-| Output that is kept | 1 MB for each job or session. The oldest goes first in a session. A job is ended. The answer has at most 1,000,000 characters as JSON, in which a control character takes 6. What is over that is cut, and `notes` says so |
+| Output that is kept | 1 MB for each job or session, output and errors together. The oldest goes first in a session. A job is ended. The answer has at most 1,000,000 characters as JSON, in which a control character takes 6. What is over that is cut, and `notes` says so |
 | One file, one build folder | 16 MB, 64 MB |
 | What a client sends | 1 MB for a source, 16 MB for one included file, 24 MB for a whole request. More is `too_large` |
 | Contexts, sessions, jobs at once | 8, 4, 4 |
 | All together | Memory and processor of all jobs and sessions, by default three quarters of what the machine has. The service itself is in another group, with a higher `cpu.weight`, so that it can always answer |
 
 **Which limit was reached** is said in two ways. If the program was ended for it, `ended` is `limit`, and `limit` names it. If the program went on, `ended` says how it really ended, and `notes` names the limit. That is so for processes, and for a file that is too large if the program ignores the signal: then the write fails, and nobody but the program sees it.
+
+- **Memory** is known from `memory.events`, and **processes** from `pids.events` of the group [T]. If only a child was ended for its memory, the program went on, and `notes` names the limit
+- **A file:** the starter sets `RLIMIT_FSIZE` to 16 MB, which no program can raise again [T]. One that goes on writing is ended by the signal `SIGXFSZ`. A program can send that signal to itself, and then the limit is named as well. If a child wrote the file, as the linker below `cc`, only its own message tells
+- **Output:** the service ends the program when more than 1 MB has come. One that ended by itself just before that was seen keeps its own end, and `notes` names the limit
 
 **If there is no room for a context,** the one that was not used for the longest time is ended, if that is over 10 minutes. Its next call gets `no_such_context`. Otherwise a client that crashed would block the next one for 2 hours. **If there is no room for a session,** the same rule ends only a session: its context and build folder stay, and its next call gets `invalid_session`. If there is none to end, the answer is `busy`. It is also `busy`, at once, if 4 jobs are running.
 
@@ -291,9 +297,9 @@ Groups below a unit of the user worked, with limits of memory and processes, and
 - `bwrap --die-with-parent` ends what is inside if the service dies. **It follows the thread that started it, and not the process:** when that thread ended, the sandbox was killed although the process went on [T]. So one thread starts all sandboxes, and lives as long as the service. `bwrap` begins to follow it only a moment after its start: one that lost its parent before that ran on [T]. The control group ends that one too.
 - **A sandbox is ended by `cgroup.kill`,** again and again until the kernel counts nobody in the group (`populated 0` in `cgroup.events`). That the group can be deleted says too little: it could be while its last processes were still ending [T]. A frozen group can be ended as well [T].
 - **A process that the kernel cannot end now holds up nobody.** The answer waits for it at most 2 seconds. Then the thread that starts sandboxes tries again every 20 ms, between its other work.
-- At its start, the service ends what an earlier one left in `work`.
-- At its start, the service deletes the folders that earlier ones left. Each must have such a name, belong to this account alone, have the mark of a service in it, and not be locked. So the folder of another service that runs is left alone. Links are deleted, and not what they lead to. What no service makes, such as a folder within a build folder, stays.
-- `SIGTERM` ends all contexts first.
+- At its start, the service first ends what an earlier one left in `work`. Then nobody uses the old folders any more [T: a service was killed by `SIGKILL` while jobs ran].
+- After that, it deletes the folders that earlier ones left. Each must have such a name, belong to this account alone, have the mark of a service in it, and not be locked. So the folder of another service that runs is left alone. Links are deleted, and not what they lead to. What no service makes, such as a folder within a build folder, stays.
+- `SIGTERM` and `SIGINT` end all contexts first, then the group `work` and the folder are deleted, and the service ends with 0 [T].
 
 ## 9. Where it runs, and who may use it
 
@@ -434,6 +440,8 @@ It uses the `ssh` of the system, and holds no keys. As a unit of the user, it ma
 Without a network, in CI, with the external programs installed there. **CI has to be able to use `bwrap`:** Ubuntu 26.04 has the AppArmor profile for it, and GitHub offers that system [V]. So CI runs on `ubuntu-26.04`, by number, and not on `latest`. A test that needs a missing one fails in CI, and says elsewhere that it was skipped.
 
 **`tests/run.sh` runs the tests in a unit of their own,** with a control group handed to them, as the service will have. With `cargo test` alone there is none, so the tests with a sandbox say that they were skipped. The unit has limits too, against a test that goes wrong.
+
+**Tests that take all they can get** of memory, processes, processors or room could bring a machine down if a limit does not hold. They run only with `FLOODS=1`, which CI sets. Elsewhere they say that they were skipped, and `tests/run.sh` says it too. Set it only on a machine with nothing else on it.
 
 - **The sandbox**, with small hostile programs: home, `/etc`, environment, other contexts, other processes, network, the service's own port and secret, further namespaces
 - **Building:** `.incbin` and `#include` of files outside; names with `..` or `/`; two includes of the same name; `gcc -wrapper`; an output that is a link, a pipe, a device or a folder; many files that together are too large; two builds at once
