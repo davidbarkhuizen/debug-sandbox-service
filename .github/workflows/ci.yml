@@ -34,6 +34,22 @@ jobs:
           # Also the tests that could bring a machine down.
           FLOODS: 1
 
+  units:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 15
+    steps:
+      # Not in the home, which the unit cannot see.
+      - run: sudo install -d -o "$(id -u)" /srv/debug-sandbox-service
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - run: git clone -q . /srv/debug-sandbox-service
+      - run: sudo apt-get update && sudo apt-get install -y bubblewrap gcc libc6-dev shellcheck
+      - run: shellcheck systemd/test.sh tests/run.sh
+      - run: mkdir target && cargo test --locked --no-run --color never 2>&1 | tee target/built
+        working-directory: /srv/debug-sandbox-service
+      - run: sudo CI=true /srv/debug-sandbox-service/systemd/test.sh
+
   oldest-rust:
     runs-on: ubuntu-26.04
     timeout-minutes: 20

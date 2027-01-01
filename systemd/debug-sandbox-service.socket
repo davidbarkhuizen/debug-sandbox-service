@@ -1,0 +1,13 @@
+# The port of the service on a machine of its own: docs/units.md.
+# systemd opens it and passes it on, as the service has no network of its own.
+[Unit]
+Description=Port of debug-sandbox-service
+Documentation=https://github.com/davidbarkhuizen/debug-sandbox-service
+Requires=debug-sandbox-firewall.service
+After=debug-sandbox-firewall.service
+
+[Socket]
+ListenStream=127.0.0.1:7391
+
+[Install]
+WantedBy=sockets.target

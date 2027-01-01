@@ -58,7 +58,7 @@ A field `ended` says how a program came to its end:
 | `exit` | By itself. `exit_code` is there |
 | `signal` | `signal` is there, such as `"SIGSEGV"`. `exit_code` is null |
 | `timeout` | Its time was over |
-| `limit` | The program was ended for a limit. `limit` names it: `memory`, `processes`, `output`, `file_size` |
+| `limit` | The program was ended for a limit. `limit` names it: `memory`, `output`, `file_size` |
 | `not_started` | `reason`: `not_found`, `not_executable`, `wrong_format`. If the file is in the build folder and it still says `not_found`, the loader that the program names is not there. `notes` says so |
 | `starter_lost` | It is not known. The program has probably attacked its surroundings |
 

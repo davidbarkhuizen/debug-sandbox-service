@@ -1,0 +1,219 @@
+#!/bin/bash
+# Tries both units. ONLY for a machine that is thrown away afterwards, as in CI.
+# First, as an ordinary user and where all can read:
+#   cargo test --no-run --color never 2>&1 | tee target/built
+set -euo pipefail
+cd "$(dirname "$(readlink -f "$0")")/.."
+[[ ${CI:-} == true && $(id -u) == 0 && -n ${SUDO_USER:-} ]] || {
+    echo "test: only in CI, with sudo" >&2
+    exit 2
+}
+
+NAME=debug-sandbox-service
+GROUP=/sys/fs/cgroup/system.slice/$NAME.service
+CACHE=/var/cache/$NAME
+say() { printf '\n== %s\n' "$*"; }
+fail() {
+    echo "FAILED: $*" >&2
+    journalctl -u "$NAME" -n 60 -o cat --no-pager >&2 || true
+    exit 1
+}
+soon() {
+    local what=$1
+    shift
+    for _ in {1..200}; do
+        if "$@"; then return; fi
+        sleep 0.1
+    done
+    fail "not soon: $what"
+}
+# The path of a program with tests, by what cargo said.
+tests() { sed -n "s|.*Executable tests/$1.rs (\(.*\))|\1|p" target/built; }
+
+say "The machine"
+apt-get -qq -y purge 'php*' firefox google-chrome-stable microsoft-edge-stable azure-cli \
+    >/dev/null || apt-get -qq -y purge 'php*' >/dev/null
+setup/setup.sh --clients 10.99.0.2 --yes >/dev/null
+
+say "Installing, as docs/units.md says"
+install -m 755 target/debug/$NAME /usr/local/bin/
+install -m 644 systemd/$NAME.service systemd/$NAME.socket /etc/systemd/system/
+systemctl daemon-reload
+systemd-analyze verify $NAME.service $NAME.socket
+systemctl enable --now $NAME.socket $NAME.service
+ready() { [[ -d $GROUP/work && -n $(ls -A "$CACHE" 2>/dev/null) ]]; }
+soon "the service runs" ready
+[[ $(stat -c '%U %a' "$CACHE") == "debug-sandbox 700" ]] || fail "its folder"
+[[ $(<"$GROUP/work/memory.swap.max") == 0 && $(<"$GROUP/service/cpu.weight") == 1000 ]] || fail "groups"
+systemctl stop $NAME.service
+[[ $(systemctl show -P Result $NAME.service) == success && -z $(ls -A "$CACHE") && ! -e $GROUP ]] ||
+    fail "something is left"
+
+# instead FOLDER_OF_UNITS LINE…: other lines for the unit. All else stays as it is.
+instead() {
+    mkdir -p "$1/$NAME.service.d"
+    printf '%s\n' "[Service]" "ExecStart=" "${@:2}" >"$1/$NAME.service.d/test.conf"
+}
+
+say "The firewall is needed"
+systemctl start $NAME.service
+systemctl stop debug-sandbox-firewall.service
+is_off() { ! systemctl is-active --quiet $NAME.service; }
+soon "it stops with the firewall" is_off
+mv /etc/debug-sandbox/firewall.nft /etc/debug-sandbox/away
+if systemctl start $NAME.service; then fail "it runs without the firewall"; fi
+mv /etc/debug-sandbox/away /etc/debug-sandbox/firewall.nft
+systemctl reset-failed
+systemctl start debug-sandbox-firewall.service
+
+say "The tests, in the unit of the system"
+# They make a hostile program there.
+mkdir -p target/tmp
+chown -R debug-sandbox target/tmp
+# The account has no home. Some tests look for its name in the sandbox.
+install -d -o debug-sandbox "$CACHE/somebody"
+for one in limits sandbox starter output ending; do
+    # Left out is what first has to work outside the sandbox, and cannot in this unit:
+    # the internet (PrivateNetwork), /home (ProtectHome), and sudo.
+    instead /etc/systemd/system "ExecStart=$PWD/$(tests $one) --show-output \
+        --skip there_is_no_way_to_the_internet \
+        --skip files_of_the_user_are_not_there --skip a_crash_starts_no_handler" \
+        Type=oneshot Restart=no TimeoutStartSec=120 "ReadWritePaths=$PWD/target/tmp" \
+        "Environment=CI=true FLOODS=1 NEEDS_GROUPS=1 HOME=$CACHE/somebody CARGO_MANIFEST_DIR=$PWD"
+    systemctl daemon-reload
+    since=$(date +%s.%N)
+    if systemctl start $NAME.service; then good=1; else good=; fi
+    journalctl --sync
+    journalctl -u $NAME --since "@$since" -o cat --no-pager | grep -E '^test |panicked|SKIPPED' || true
+    [[ $good ]] || fail "$one"
+done
+rmdir "$CACHE/somebody"
+
+say "Ways out of the unit"
+# An address of the internet, which others here do reach.
+internet=$(getent ahostsv4 github.com | awk 'NR == 1 {print $1}')
+python3 -m http.server 8000 --bind 127.0.0.1 >/dev/null 2>&1 &
+trap 'kill %1' EXIT
+soon "the port is open" eval '(exec 3<>/dev/tcp/127.0.0.1/8000) 2>/dev/null'
+cp /proc/net/unix target/sockets
+outside() {
+    setpriv --reuid debug-sandbox --regid debug-sandbox --clear-groups \
+        python3 -I systemd/ways-out.py "$internet" target/sockets
+}
+inside() {
+    instead /etc/systemd/system \
+        "ExecStart=/usr/bin/python3 -I $PWD/systemd/ways-out.py $internet $PWD/target/sockets" \
+        Type=oneshot Restart=no "StandardOutput=truncate:/var/log/ways-out"
+    systemctl daemon-reload
+    # Or systemd refuses a start after five others.
+    systemctl reset-failed $NAME.service
+    systemctl start $NAME.service || fail "ways out"
+    cat /var/log/ways-out
+}
+# Something in both folders that others could see.
+touch /tmp/of-others /var/tmp/of-others
+echo "-- outside, with the firewall"
+outside | tee /tmp/outside
+for open in 'socket @' 'socket /run/dbus/system_bus_socket' 'ciphers of Linux' 'write /opt' \
+    'socket /run/systemd/resolve/io.systemd.Resolve'; do
+    grep -q "^OPEN   $open" /tmp/outside || fail "this shows nothing: $open"
+done
+if grep -E '^see .*: (no|0)$|CapBnd: 0000000000000000|NoNewPrivs: 1' /tmp/outside; then
+    fail "this shows nothing"
+fi
+echo "-- in the unit, with the firewall"
+# Says what is open, but for what has to be.
+open_in() {
+    grep '^OPEN' "$1" | grep -vxE \
+        'OPEN   write (/dev/shm|/tmp|/var/tmp|/var/cache/debug-sandbox-service)' || true
+    grep '^see ' "$1" | grep -vE ': (no|0)$' || true
+    grep '^space' "$1" | grep -xFf - /tmp/outside || true
+    grep -qx 'status NoNewPrivs: 1' "$1" || echo "new privileges"
+    grep -qx 'status CapBnd: 0000000000000000' "$1" || echo "capabilities"
+}
+inside | tee /tmp/inside
+[[ $(grep -c 'socket' /tmp/inside) == $(grep -c 'socket' /tmp/outside) ]] || fail "not all were tried"
+[[ -z $(open_in /tmp/inside) ]] || fail "a way out: $(open_in /tmp/inside)"
+echo "-- without the rules of the firewall, outside and in the unit"
+# The unit of the firewall goes on, as it only loads the rules.
+nft delete table inet debug_sandbox
+outside | grep -E 'name server|port|internet' | tee /tmp/outside-open
+[[ $(grep -c '^OPEN' /tmp/outside-open) == 4 ]] || fail "this shows nothing"
+inside >/tmp/inside
+[[ -z $(open_in /tmp/inside) ]] || fail "a way out: $(open_in /tmp/inside)"
+systemctl restart debug-sandbox-firewall.service
+
+say "The clients reach the port of the service"
+instead /etc/systemd/system "ExecStart=/usr/bin/python3 -I $PWD/systemd/answer.py"
+systemctl daemon-reload
+# This also starts it, if it does not run.
+is_off
+answer=$(setpriv --reuid sandbox-client --regid sandbox-client --clear-groups \
+    curl -sf --max-time 10 http://127.0.0.1:7391/) || fail "no answer"
+[[ $answer == hello ]] || fail "another answer: $answer"
+systemctl stop $NAME.service
+
+say "Stopped and killed, while jobs run"
+# lifecycle GROUP FOLDER COMMAND…: with the service of tests/ending.rs, which has jobs.
+processes() { find "$1" -name cgroup.procs -exec cat {} + 2>/dev/null | sort; }
+full() { [[ $(processes "$1/work" | wc -l) == 15 ]]; }
+none_of() {
+    local process
+    for process in $1; do
+        if [[ -e /proc/$process ]]; then return 1; fi
+    done
+}
+lifecycle() {
+    local group=$1 folder=$2 ctl=("${@:3}") before homes
+    "${ctl[@]}" start $NAME.service
+    soon "the jobs run" full "$group"
+    before=$(processes "$group")
+    "${ctl[@]}" stop $NAME.service
+    none_of "$before" || fail "a process is left"
+    [[ ! -e $group && -z $(ls -A "$folder") ]] || fail "something is left"
+    [[ $("${ctl[@]}" show -P Result $NAME.service) == success ]] || fail "it did not end well"
+
+    "${ctl[@]}" start $NAME.service
+    soon "the jobs run" full "$group"
+    before=$(processes "$group")
+    homes=$(ls -A "$folder")
+    "${ctl[@]}" kill --kill-whom=main --signal=KILL $NAME.service
+    soon "the old ones are gone" none_of "$before"
+    soon "it runs again" full "$group"
+    # One, and another one.
+    [[ $(ls -A "$folder") =~ ^$NAME-[0-9a-f]{32}$ && $(ls -A "$folder") != "$homes" ]] ||
+        fail "a folder is left"
+    "${ctl[@]}" stop $NAME.service
+    [[ ! -e $group && -z $(ls -A "$folder") ]] || fail "something is left"
+}
+jobs="ExecStart=$PWD/$(tests ending) --exact a_service_with_jobs --ignored --nocapture"
+instead /etc/systemd/system "$jobs" "Environment=PARENT=$CACHE" "ReadWritePaths=$PWD/target/tmp"
+systemctl daemon-reload
+lifecycle "$GROUP" "$CACHE" systemctl
+rm /etc/systemd/system/$NAME.service.d/test.conf
+systemctl daemon-reload
+
+say "The unit of a user, with nobody logged in"
+chown -R "$SUDO_USER" target/tmp
+id=$(id -u "$SUDO_USER")
+home=$(getent passwd "$SUDO_USER" | cut -d: -f6)
+loginctl enable-linger "$SUDO_USER"
+soon "the user's systemd" test -S "/run/user/$id/bus"
+as() { setpriv --reuid "$id" --regid "$id" --init-groups env "HOME=$home" "XDG_RUNTIME_DIR=/run/user/$id" "$@"; }
+as install -D -m 755 target/debug/$NAME "$home/.local/bin/$NAME"
+as install -D -m 644 systemd/user/$NAME.service "$home/.config/systemd/user/$NAME.service"
+as systemctl --user daemon-reload
+as systemctl --user enable --now $NAME.service
+group=$(as systemctl --user show -P ControlGroup $NAME.service)
+group=/sys/fs/cgroup$group
+soon "the service runs" test -d "$group/work"
+as systemctl --user stop $NAME.service
+[[ ! -e $group ]] || fail "something is left"
+folder=$(as mktemp -d /var/tmp/sandbox-test-XXXXXX)
+as bash -c "$(declare -f instead); NAME=$NAME; instead \"\$@\"" - "$home/.config/systemd/user" \
+    "$jobs" "Environment=PARENT=$folder"
+as systemctl --user daemon-reload
+lifecycle "$group" "$folder" as systemctl --user
+
+say "All is well"
+systemd-analyze security --no-pager $NAME.service | tail -1

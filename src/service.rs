@@ -52,7 +52,9 @@ impl Ending {
 /// Runs the service until it is told to end.
 pub fn serve() -> io::Result<()> {
     let ending = Ending::new()?;
-    let service = Service::start(Path::new("/var/tmp"), Path::new("/proc/self/exe"))?;
+    // systemd sets this for the unit of the system.
+    let parent = std::env::var_os("CACHE_DIRECTORY").unwrap_or("/var/tmp".into());
+    let service = Service::start(Path::new(&parent), Path::new("/proc/self/exe"))?;
     ending.wait();
     drop(service);
     Ok(())
