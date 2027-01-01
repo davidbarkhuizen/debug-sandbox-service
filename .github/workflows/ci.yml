@@ -75,7 +75,7 @@ jobs:
           sha256sum -c ./*.sha256
           tar -xzf ./*.tar.gz
           cd debug-sandbox-service-*-linux
-          [[ $(./debug-sandbox-service --version) == "debug-sandbox-service $(sed -n 's/^version = "\(.*\)"$/\1/p' ../../Cargo.toml)" ]]
+          [[ $(./debug-sandbox-service --version) == "debug-sandbox-service $(sed -n 's/^version = "\(.*\)"$/\1/p' ../../../Cargo.toml)" ]]
           setup/setup.sh --help
           test -x setup/check.sh
           [[ $(sed -n '/^HostCertificate /,/^ *ForceCommand /p' docs/spec.md | wc -l) == 17 ]]
