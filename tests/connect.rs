@@ -11,7 +11,7 @@ mod ssh;
 use std::cell::RefCell;
 use std::fs::{self, Permissions};
 use std::io::{BufRead, BufReader};
-use std::net::TcpListener;
+use std::net::{TcpListener, TcpStream};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -44,7 +44,9 @@ fn free_port() -> u16 {
     static NEXT: AtomicU16 = AtomicU16::new(21_000);
     loop {
         let port = NEXT.fetch_add(1, Ordering::Relaxed);
-        if is_free(port) {
+        // Not by opening it: a process that another test just starts could have a
+        // copy of that for a moment.
+        if TcpStream::connect(("127.0.0.1", port)).is_err() {
             return port;
         }
     }
@@ -622,7 +624,8 @@ fn it_waits_longer_after_each_failure_and_says_it_once() {
     for (tries, pause) in [1, 2, 4, 8, 16, 32, 60].into_iter().enumerate() {
         let said = here.said.until("Trying again");
         assert!(said.contains("ssh ended with 255"), "{said}");
-        assert!(said.ends_with(&format!(" in {pause} s")), "{said}");
+        let all = here.said.all();
+        assert!(said.ends_with(&format!(" in {pause} s")), "{all}");
         assert_eq!(ssh.starts(), tries + 1);
         // Until some time before it, as the real time goes on as well.
         let early = if pause >= 32 { 20 } else { 0 };

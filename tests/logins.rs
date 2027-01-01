@@ -121,6 +121,8 @@ fn a_client_gets_no_shell_no_terminal_and_no_other_port() {
     }
     let output = run(server.client(&["-s"], &["sftp"]));
     assert_eq!(output.as_deref().unwrap_or("allowed\n"), "allowed\n");
+    // Also if its certificate allows one.
+    server.sign("user_ca", "client", &["-O", "permit-pty"]);
     let mut terminal = server.client(&["-tt"], &[]);
     terminal.stderr(Stdio::piped()).stdin(Stdio::null());
     let output = terminal.output().expect("ssh starts");

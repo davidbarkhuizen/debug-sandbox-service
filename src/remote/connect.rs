@@ -153,12 +153,13 @@ impl Connect<'_> {
             };
             let held = since.map(|since| self.clock.now() - since);
             let pause = pauses.next(held.unwrap_or_default());
+            // Before it is told, as tests then move the clock.
+            let end = self.clock.now() + pause;
             let (machine, seconds) = (&self.ssh.machine, pause.as_secs());
             told.say(
                 "connection",
                 format!("no connection to {machine}: {why}. Trying again in {seconds} s"),
             );
-            let end = self.clock.now() + pause;
             while let Some(left) = end.checked_duration_since(self.clock.now()) {
                 if left.is_zero() || stop.wait(left.min(self.every)) {
                     break;
