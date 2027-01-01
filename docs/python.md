@@ -17,7 +17,7 @@ The box `python`: "Check, run and test Python programs in a sandbox". [The rules
 
 A Python program is a tree of files, and not one file. So each context has a **program folder**, empty at first. The model puts files there, and programs see it. It ends with the context.
 
-**The common interface sends only the last part of a file's path,** so that a server does not learn how a workspace looks. But `shop/cart.py` has to be in a folder `shop`, or `import shop.cart` fails. So the model says the folder, and one call is for one folder.
+**The common interface sends only the last part of a file's path,** so that a server does not learn how a workspace looks. But `shop/cart.py` has to be in a folder `shop`, or `import shop.cart` fails. So the model says the folder, and one call is for one folder. Models forget this, so the description begins with it, and [notes](#put_python_files) say when it seems to have gone wrong.
 
 **The program folder can be older than the workspace.** After a file was edited, it has to be put again. Nobody but the model can know that, so the descriptions say it.
 
@@ -38,8 +38,8 @@ Puts files of the workspace into a folder of the program. An existing file is re
 | Argument | Type | Required | |
 |---|---|---|---|
 | `files` | list of text | yes | Paths in the workspace, 1 to 32. All go into the same folder, by their last part. They need not be text |
-| `folder` | text | no | The program folder itself |
-| `start_empty` | true or false | no | False. True deletes all files of the program first, as after renaming a module |
+| `folder` | text | no | The program folder itself. One folder for all files of the call, as imports name it |
+| `start_empty` | true or false | no | False. True deletes all files of the program first, in all folders and also those of earlier calls, as after renaming a module. So only the first of several calls can have it |
 
 **Result:** `put`, the new paths; `all_files`, what the program folder now has, at most 100; `file_count`, how many there are. Two files of the same name in one call are `invalid_request`.
 
@@ -49,6 +49,11 @@ Puts files of the workspace into a folder of the program. An existing file is re
 ```json
 {"put": ["shop/__init__.py", "shop/cart.py"], "all_files": ["main.py", "shop/__init__.py", "shop/cart.py"], "file_count": 3}
 ```
+
+`notes` says two things that models did not notice by themselves:
+
+- **`start_empty` deleted files:** how many, the first 5 names, and that a further call for another folder must not have it. A file that the same call put again does not count
+- **Files lie flat:** an `__init__.py` was put into the top folder. It makes a folder a package, and the top folder is none, so a `folder` was most likely forgotten. This is the only sign that counts. Without an `__init__.py`, files of a package look like a project that is flat and right, and the service does not know their folders. Then the note on a missing module helps
 
 ### `write_python_file`
 
@@ -127,7 +132,7 @@ An exception that nobody caught is in `stderr`, as Python writes it, with `exit_
 | Changing the limit for core files (`resource.setrlimit`) | `ValueError` |
 | More than 64 processes and threads | `RuntimeError` or `BlockingIOError`, and the program goes on |
 
-`notes` explains a missing package, a module that a script cannot find although it is in the program, and a file that is too large.
+`notes` explains a missing module, a module that a script cannot find although it is in the program, and a file that is too large. For a missing module of which nothing was put, it names both reasons: its files were not put or lie in another folder, or it is a package that is not installed. The service cannot know which.
 
 ### `run_pytest`
 

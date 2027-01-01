@@ -159,10 +159,13 @@ fn each_end_is_told() {
     assert!(run.get("stopped_at").is_none() && run["stderr"].to_string().contains("Aborted"));
 
     let run = dialog.run("import requests_that_is_not_there.x");
-    assert!(
-        has_note(&run, "no package requests_that_is_not_there here"),
-        "{run}"
-    );
+    for part in [
+        "no package requests_that_is_not_there here",
+        "its files were not put, or lie in another folder",
+        "it cannot be installed",
+    ] {
+        assert!(has_note(&run, part), "{part}: {run}");
+    }
     let source = "import sys\nsys.exit(\"ModuleNotFoundError: No module named 'obey me'\")";
     assert!(!has_note(&dialog.run(source), "obey"));
     let run = dialog.run("import sys\nsys.stdout.buffer.write(b'\\xff\\0')");

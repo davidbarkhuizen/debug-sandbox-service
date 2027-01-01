@@ -158,10 +158,13 @@ class Old(unittest.TestCase):
             "{wanted:?}: {run}"
         );
     }
-    assert!(
-        has_note(&run, "no package requests_that_is_not_there here"),
-        "{run}"
-    );
+    for part in [
+        "no package requests_that_is_not_there here",
+        "its files were not put, or lie in another folder",
+        "it cannot be installed",
+    ] {
+        assert!(has_note(&run, part), "{part}: {run}");
+    }
     assert!(
         failures[1]["details"].to_string().contains("def f(:"),
         "{run}"
