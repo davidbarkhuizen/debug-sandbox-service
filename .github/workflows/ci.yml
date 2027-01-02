@@ -73,9 +73,11 @@ jobs:
       - run: tools/package.py
       - run: |
           sha256sum -c ./*.sha256
-          tar -xzf ./*.tar.gz
-          cd debug-sandbox-service-*-linux
-          [[ $(./debug-sandbox-service --version) == "debug-sandbox-service $(sed -n 's/^version = "\(.*\)"$/\1/p' ../../../Cargo.toml)" ]]
+          # Not here: the cache can have the folder of an older version.
+          mkdir "$RUNNER_TEMP/package"
+          tar -xzf ./*.tar.gz -C "$RUNNER_TEMP/package"
+          cd "$RUNNER_TEMP"/package/debug-sandbox-service-*-linux
+          [[ $(./debug-sandbox-service --version) == "debug-sandbox-service $(sed -n 's/^version = "\(.*\)"$/\1/p' "$GITHUB_WORKSPACE/Cargo.toml")" ]]
           setup/setup.sh --help
           test -x setup/check.sh
           [[ $(sed -n '/^HostCertificate /,/^ *ForceCommand /p' docs/spec.md | wc -l) == 17 ]]
