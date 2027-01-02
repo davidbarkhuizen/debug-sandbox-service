@@ -181,12 +181,12 @@ inside() {
     systemctl start $NAME.service || fail "ways out"
     cat /var/log/ways-out
 }
-# Something in both folders that others could see.
-touch /tmp/of-others /var/tmp/of-others
+# Something in each of these folders that others could see.
+touch /tmp/of-others /var/tmp/of-others /dev/shm/of-others
 echo "-- outside, with the firewall"
 outside | tee /tmp/outside
 for open in 'socket @' 'socket /run/dbus/system_bus_socket' 'ciphers of Linux' 'write /opt' \
-    'socket /run/systemd/resolve/io.systemd.Resolve'; do
+    'write /dev/shm' 'socket /run/systemd/resolve/io.systemd.Resolve'; do
     grep -q "^OPEN   $open" /tmp/outside || fail "this shows nothing: $open"
 done
 if grep -E '^see .*: (no|0)$|CapBnd: 0000000000000000|NoNewPrivs: 1' /tmp/outside; then
@@ -196,7 +196,7 @@ echo "-- in the unit, with the firewall"
 # Says what is open, but for what has to be.
 open_in() {
     grep '^OPEN' "$1" | grep -vxE \
-        'OPEN   write (/dev/shm|/tmp|/var/tmp|/(run|var/cache)/debug-sandbox-service)' || true
+        'OPEN   write (/tmp|/var/tmp|/(run|var/cache)/debug-sandbox-service)' || true
     grep '^see ' "$1" | grep -vE ': (no|0)$' || true
     grep '^space' "$1" | grep -xFf - /tmp/outside || true
     grep -qx 'status NoNewPrivs: 1' "$1" || echo "new privileges"

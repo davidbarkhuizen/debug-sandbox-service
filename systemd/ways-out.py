@@ -62,7 +62,7 @@ for folder in ["/", "/etc", "/usr", "/var", "/run", "/run/lock", "/run/debug-san
                "/opt", "/mnt", "/dev/shm",
                "/tmp", "/var/tmp", "/var/crash", "/var/cache/debug-sandbox-service"]:
     attempt(f"write {folder}", lambda: create(folder))
-for folder in ["/home", "/dev/disk", "/tmp", "/var/tmp"]:
+for folder in ["/home", "/dev/disk", "/dev/shm", "/tmp", "/var/tmp"]:
     print(f"see    {folder}: {len(os.listdir(folder)) if os.access(folder, os.R_OK) else 'no'}")
 print("space ", os.readlink("/proc/self/ns/ipc"))
 with open("/proc/self/status") as status:
