@@ -65,7 +65,7 @@ scp user_ca.pub ssh_host_ed25519_key-cert.pub me@192.168.1.20:
 **A mistake here can shut you out.** Keep a connection to the machine open until the end, and have its screen and keyboard at hand. Then on the machine:
 
 ```
-cd ~/debug-sandbox-service-0.1.0-x86_64-linux
+cd ~/debug-sandbox-service-0.1.1-x86_64-linux
 sudo install -m 644 ~/ssh_host_ed25519_key-cert.pub /etc/ssh/ssh_host_ed25519_key-cert.pub
 sudo install -m 644 ~/user_ca.pub /etc/ssh/sandbox_user_ca.pub
 echo sandbox-client | sudo tee /etc/ssh/sandbox_principals
@@ -115,7 +115,7 @@ Host sandbox-host
 Then, in the folder of [the package](setup.md#getting-the-package):
 
 ```
-cd ~/debug-sandbox-service-0.1.0-x86_64-linux
+cd ~/debug-sandbox-service-0.1.1-x86_64-linux
 install -D -m 755 debug-sandbox-service ~/.local/bin/debug-sandbox-service
 install -D -m 644 systemd/user/debug-sandbox-connect@.service ~/.config/systemd/user/debug-sandbox-connect@.service
 systemctl --user daemon-reload

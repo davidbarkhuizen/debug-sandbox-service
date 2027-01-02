@@ -15,16 +15,16 @@
 The same for each computer, the client and the machine. It needs neither Rust nor git. In your home:
 
 ```
-wget https://github.com/davidbarkhuizen/debug-sandbox-service/releases/download/v0.1.0/debug-sandbox-service-0.1.0-x86_64-linux.tar.gz
-wget https://github.com/davidbarkhuizen/debug-sandbox-service/releases/download/v0.1.0/debug-sandbox-service-0.1.0-x86_64-linux.tar.gz.sha256
-sha256sum -c debug-sandbox-service-0.1.0-x86_64-linux.tar.gz.sha256
-tar -xzf debug-sandbox-service-0.1.0-x86_64-linux.tar.gz
-cd debug-sandbox-service-0.1.0-x86_64-linux
+wget https://github.com/davidbarkhuizen/debug-sandbox-service/releases/download/v0.1.1/debug-sandbox-service-0.1.1-x86_64-linux.tar.gz
+wget https://github.com/davidbarkhuizen/debug-sandbox-service/releases/download/v0.1.1/debug-sandbox-service-0.1.1-x86_64-linux.tar.gz.sha256
+sha256sum -c debug-sandbox-service-0.1.1-x86_64-linux.tar.gz.sha256
+tar -xzf debug-sandbox-service-0.1.1-x86_64-linux.tar.gz
+cd debug-sandbox-service-0.1.1-x86_64-linux
 ```
 
 `sha256sum` has to say `OK`. It finds a broken download. Who can change the package on GitHub can change the checksum too.
 
-**All commands for installing and updating are for this folder,** `~/debug-sandbox-service-0.1.0-x86_64-linux`. It has the program `debug-sandbox-service`, its units in `systemd/`, the scripts for the machine in `setup/`, these documents, and the licences. What was installed does not need it any more, but keep it for the later steps.
+**All commands for installing and updating are for this folder,** `~/debug-sandbox-service-0.1.1-x86_64-linux`. It has the program `debug-sandbox-service`, its units in `systemd/`, the scripts for the machine in `setup/`, these documents, and the licences. What was installed does not need it any more, but keep it for the later steps.
 
 The program needs glibc 2.34 or newer. Ubuntu 26.04 has 2.43, and nothing else was tried.
 
@@ -37,14 +37,14 @@ sudo apt update && sudo apt install -y git gcc libc6-dev
 git clone https://github.com/davidbarkhuizen/debug-sandbox-service
 cd debug-sandbox-service
 tools/package.py
-cp target/package/debug-sandbox-service-0.1.0-x86_64-linux.tar.gz* ~
+cp target/package/debug-sandbox-service-0.1.1-x86_64-linux.tar.gz* ~
 cd
 ```
 
-That is the newest state. With `--branch v0.1.0`, `git clone` takes the one of the release. Then go on above with `sha256sum`. **For a machine of its own,** build on the client, so that the machine needs no Rust, and copy both files there before you go on:
+That is the newest state. With `--branch v0.1.1`, `git clone` takes the one of the release. Then go on above with `sha256sum`. **For a machine of its own,** build on the client, so that the machine needs no Rust, and copy both files there before you go on:
 
 ```
-scp debug-sandbox-service-0.1.0-x86_64-linux.tar.gz* me@192.168.1.20:
+scp debug-sandbox-service-0.1.1-x86_64-linux.tar.gz* me@192.168.1.20:
 ```
 
 ## Setting up the machine
