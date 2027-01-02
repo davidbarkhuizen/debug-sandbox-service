@@ -8,7 +8,7 @@ Two ways to run the service, and one to reach it from another computer. [Setting
 | **Unit of a user** | The client's own computer, for a start or for tests | `systemd/user/debug-sandbox-service.service` |
 | **Unit that connects,** also of a user | The client's own computer, if the service is on another one | `systemd/user/debug-sandbox-connect@.service` |
 
-All commands for installing are for the folder of [the package](setup.md#getting-the-package), `~/debug-sandbox-service-0.1.0-x86_64-linux`.
+All commands for installing are for the folder of [the package](setup.md#getting-the-package), `~/debug-sandbox-service-0.1.1-x86_64-linux`.
 
 What was not tried yet is in [docs/checks.md](checks.md#open-checks).
 
@@ -17,7 +17,7 @@ What was not tried yet is in [docs/checks.md](checks.md#open-checks).
 On the machine, after [`setup/setup.sh`](setup.md#3-run-the-script), in the same folder:
 
 ```
-cd ~/debug-sandbox-service-0.1.0-x86_64-linux
+cd ~/debug-sandbox-service-0.1.1-x86_64-linux
 sudo install -m 755 debug-sandbox-service /usr/local/bin/
 sudo install -m 644 systemd/debug-sandbox-service.service systemd/debug-sandbox-service.socket /etc/systemd/system/
 sudo systemctl daemon-reload
