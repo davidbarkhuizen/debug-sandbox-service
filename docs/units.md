@@ -41,9 +41,10 @@ The sandbox is the border for the programs. The unit is for one that got out of 
 |---|---|
 | **No network at all,** also not the name server of the machine, and not the sockets of the system that have no file | `PrivateNetwork=yes`. So systemd opens port 7391, and passes it on as the standard input |
 | No sockets of the system: D-Bus, the name service, containers | `/run` is empty in the unit, but for the service's own folder with the file for clients (`BindPaths=`) |
-| Nothing can be written but its own folders, its own `/tmp` and `/var/tmp`, and `/dev/shm`. `/home` is not there | `ProtectSystem=strict`, `PrivateTmp=yes`, `ProtectHome=yes` |
+| Nothing can be written but its own folders, and its own `/tmp` and `/var/tmp`. `/home` is not there | `ProtectSystem=strict`, `PrivateTmp=yes`, `ProtectHome=yes` |
 | No rights of an administrator, and no way to get them | `CapabilityBoundingSet=`, `NoNewPrivileges=yes` |
 | No disks, no message queues and no System V memory of others, no rare kinds of sockets | `PrivateDevices=yes`, `PrivateIPC=yes`, `RestrictAddressFamilies=` |
+| No shared memory of others: `/dev/shm` is empty, and cannot be written. `PrivateDevices=` alone leaves that of the machine there | `TemporaryFileSystem=` |
 
 The firewall holds too if the unit is changed by mistake, and the other way round.
 

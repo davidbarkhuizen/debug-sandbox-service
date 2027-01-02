@@ -53,8 +53,9 @@ PrivateTmp=yes
 PrivateDevices=yes
 PrivateIPC=yes
 # No socket of the system is there: name service, D-Bus, containers. They would
-# do for it what the firewall refuses.
-TemporaryFileSystem=/run:ro
+# do for it what the firewall refuses. And no shared memory of the machine, which
+# PrivateDevices leaves there. Each sandbox has its own.
+TemporaryFileSystem=/run:ro /dev/shm:ro
 # But the folder of its own, as clients read it from outside.
 BindPaths=/run/debug-sandbox-service
 # No network, beside the firewall. This also closes sockets of the system that have

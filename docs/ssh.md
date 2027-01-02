@@ -1,6 +1,6 @@
 # Connecting the client
 
-The last step for [two computers](setup.md#one-computer-or-two): how the client, such as the computer on which yoke runs, gets to the service on a machine of its own, by SSH with certificates. [The specification](spec.md#from-another-machine-ssh-with-certificates) says why, and how it works. Steps 1 to 6 were gone through with two computers on 1 January 2027, with a program that was built on the client and not yet with the package of a release. What comes under [Later](#later) was not tried yet.
+The last step for [two computers](setup.md#one-computer-or-two): how the client, such as the computer on which yoke runs, gets to the service on a machine of its own, by SSH with certificates. [The specification](spec.md#from-another-machine-ssh-with-certificates) says why, and how it works. Steps 1 to 6 were gone through with two computers on 1 January 2027, with a program that was built on the client. The package of 0.1.0 was installed over that on the machine on 2 January 2027, and the connection works with it. What comes under [Later](#later) was not tried yet.
 
 **Before this:** the machine is [set up](setup.md), and you can log in there [with a key](setup.md#2-log-in-with-a-key) and your own account, here `me@192.168.1.20`. The service [runs on the machine](units.md#on-a-machine-of-its-own), and [the package](setup.md#getting-the-package) is unpacked on both computers. The name `sandbox-host` can stay as it is.
 
